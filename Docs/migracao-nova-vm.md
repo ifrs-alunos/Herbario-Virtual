@@ -60,6 +60,110 @@ Os resultados já gravados (`MathModelResult`) e o histórico de alertas não s�
 recomeça. Na migração para a VM nova, se a limpeza já tiver sido feita na atualização do servidor atual, não há nada a
 repetir.
 
+### Pré-requisitos dos alertas automáticos
+
+**Situação:** pendente. Levantado em 30/11/2026. Providenciar **antes da migração para a VM nova**; a maior parte pode
+ser feita já, no servidor atual.
+
+O código dos alertas automáticos está pronto e testado de ponta a ponta no ambiente local (relatório da estação →
+cálculo imediato do modelo → alerta no Telegram). O que falta são dados e informações de produção:
+
+| # | Pré-requisito | Por que importa | Como providenciar | Situação |
+|---|---|---|---|---|
+| 1 | **Nomes de sensor que as estações enviam** (`sensor_name`) e a métrica de cada um | O nome vira um tipo de sensor, cuja métrica vira uma variável da fórmula (`t`, `rh`, `rain`). Um nome sem cadastro ganha a métrica pelo nome: com "temp" vira temperatura, com "hum" vira umidade, **qualquer outro vira chuva**, e o modelo da ferrugem nunca roda, sem erro visível | Rodar o [diagnóstico](#diagnóstico-das-estações) no servidor atual. Tipo com métrica errada: corrigir em admin → Tipos de sensor (ou, no código atual, acrescentar a métrica à variável certa em admin → Variáveis) | Pendente |
+| 2 | **`chipid` de cada estação igual ao `station_id` cadastrado** | Relatório com `chipid` desconhecido é recusado | Diagnóstico: estação cadastrada que "nunca enviou" pode estar enviando com outro `chipid` (ver o log de erros `Estação ... não encontrada`) | Pendente |
+| 3 | **As estações estão enviando dados hoje** | Sem relatórios, não há cálculo nem alerta | Diagnóstico: último relatório e quantidade na última semana de cada estação | Pendente |
+| 4 | **Coordenadas de todas as estações** | Estação sem coordenadas, ou em 0,0, não alcança ninguém. Três estações ligadas ao modelo da ferrugem estão em 0,0, e uma parece ser de teste ("Estação Falsa Leonardo") | Corrigir as coordenadas, desligar a estação do modelo ou removê-la (decisão da equipe) | Pendente |
+| 5 | **Estações enviam para o domínio ou para um IP fixo** | Se for IP, as estações param de chegar quando a VM mudar | Ver [Estações: domínio ou IP](#estações-domínio-ou-ip) | Pendente |
+| 6 | **Usuários com ponto de interesse e Telegram vinculado** | Desde o `6aba75c`, quem não tem ponto de interesse perto da estação não recebe nenhum alerta | Avisar os usuários antes do deploy do código atual; conferir em admin → Pontos de interesse | Pendente |
+| 7 | **Acumulados inflados do código antigo** | Alerta falso logo depois da atualização | Ver [Acumulados inflados](#acumulados-inflados-herdados-do-código-antigo) | Pendente |
+| 8 | **Configuração do modelo da ferrugem aprovada pelos pesquisadores**: limite, constantes, requisitos e horas mínimas | O acumulado depende da frequência de envio de cada estação (problema 12 de `alertas-automaticos.md`, documento interno): o mesmo modelo alerta com cerca de 10 h de condições numa estação que envia a cada 10 min e com 31 h numa que envia de hora em hora. "Horas mínimas" dependem do Celery, que não funciona: o alerta só sai no relatório seguinte ao prazo | Levar aos pesquisadores; testar mudanças com o modo de teste e o `simular_modelo` | Pendente |
+| 9 | **Token do bot de produção** | Sem ele, nenhum alerta sai | Copiar o `.env` do servidor atual (Fases 1 e 3) | Previsto no roteiro |
+
+Pendências do firmware que afetam a **qualidade** dos alertas, mas não impedem o funcionamento (problemas 13 e 15 de
+`alertas-automaticos.md`): se a estação envia a hora da leitura (`time`); se reenvia o relatório quando não recebe
+resposta (o reenvio é somado de novo); se consegue enviar um token de autenticação (hoje qualquer pessoa que saiba o
+`chipid` pode enviar leituras).
+
+#### Diagnóstico das estações
+
+Responde aos itens 1, 2 e 3. **Só lê o banco** e funciona tanto no código atual quanto no código antigo que está em
+produção (testado nos dois em 30/11/2026). Rode no servidor atual, na pasta do projeto, e guarde a saída:
+
+```bash
+docker compose exec -T labfito python manage.py shell > ~/diagnostico-estacoes.txt <<'PY'
+from datetime import timedelta
+from django.utils import timezone
+from alerts.models import TypeSensor, Station, Report, MathModel
+
+try:  # código atual: variáveis cadastradas
+    from alerts.models import Variable
+    MAPA = {m: n for n, ms, _ in Variable.catalog() for m in ms}
+except ImportError:  # código antigo: mapeamento fixo
+    MAPA = {m: 't' for m in ('dht_t', 'bmp_t', 'c', 'cs', 'k')}
+    MAPA.update({m: 'rh' for m in ('dht_h', '%', 'ur', 'pct')})
+    MAPA.update({m: 'rain' for m in ('rain', 'mm')})
+
+agora = timezone.now()
+print('== TIPOS DE SENSOR (nome que a estação envia -> métrica -> variável da fórmula)')
+for ts in TypeSensor.objects.order_by('name'):
+    print('  {!r:24} métrica {!r:8} -> {}'.format(ts.name, ts.metric, MAPA.get((ts.metric or '').lower(), 'NENHUMA (leitura ignorada)')))
+
+print('\n== ESTAÇÕES')
+for e in Station.objects.order_by('station_id'):
+    modelos = list(MathModel.objects.filter(stations=e).values_list('name', flat=True))
+    sensores = sorted(set(e.sensor_set.values_list('type__name', flat=True)))
+    ultimo = Report.objects.filter(station=e).order_by('-time').first()
+    semana = Report.objects.filter(station=e, time__gte=agora - timedelta(days=7)).count()
+    print('- {} ({})'.format(e.station_id, e.alias))
+    print('    coordenadas: {}, {}{}'.format(e.lat_coordinate, e.lon_coordinate,
+          '  <-- SEM LOCALIZAÇÃO: alerta não chega a ninguém' if not e.lat_coordinate or not e.lon_coordinate else ''))
+    print('    modelos: {}'.format(modelos or 'nenhum'))
+    print('    tipos de sensor: {}'.format(sensores or 'nenhum'))
+    if ultimo is None:
+        print('    último relatório: NUNCA ENVIOU (ou envia com outro chipid)')
+        continue
+    dados = ultimo.get_sensor_data()
+    print('    último relatório: {} | relatórios nos últimos 7 dias: {}'.format(
+        timezone.localtime(ultimo.time).strftime('%d/%m/%Y %H:%M'), semana))
+    print('    dados extraídos do último: t={} rh={} rain={}{}'.format(
+        dados.get('t'), dados.get('rh'), dados.get('rain'),
+        '' if dados.get('t') is not None and dados.get('rh') is not None
+        else '  <-- SEM TEMPERATURA OU UMIDADE: o modelo da ferrugem não roda'))
+    leituras = ultimo.readings.select_related('sensor__type')
+    print('    leituras do último: {}'.format(
+        ', '.join('{}={} ({})'.format(l.sensor.type.name, l.value, l.sensor.type.metric) for l in leituras) or 'nenhuma'))
+PY
+```
+
+Como ler a saída:
+
+- **Tipos de sensor:** todo nome que mede temperatura tem de terminar em `-> t`, e todo de umidade em `-> rh`. Um tipo
+  de temperatura com `-> rain` foi cadastrado automaticamente com a métrica errada: corrija a métrica.
+- **Estações ligadas a um modelo:** precisam de coordenadas, de relatórios recentes e de `t` e `rh` preenchidos no último
+  relatório. As linhas marcadas com `<--` são os problemas a resolver.
+- **Estações que nunca enviaram:** confira o `chipid` no firmware, ou se a estação está desligada.
+
+Exemplo da saída no ambiente local (estação de teste):
+
+```
+== TIPOS DE SENSOR (nome que a estação envia -> métrica -> variável da fórmula)
+  'humidade'               métrica '%'      -> rh
+  'temperatura'            métrica 'C'      -> t
+
+== ESTAÇÕES
+- TESTE-IFRS-VAC ([TESTE] IFRS Campus Vacaria)
+    coordenadas: -28.4553184, -50.9538192
+    modelos: ['[TESTE] Ferrugem asiática - IFRS Vacaria']
+    tipos de sensor: ['humidade', 'temperatura']
+    último relatório: 30/11/2026 20:04 | relatórios nos últimos 7 dias: 1
+    dados extraídos do último: t=23.0 rh=90.0 rain=None
+    leituras do último: temperatura=23.0 (C), humidade=90.0 (%)
+```
+
+Quando o diagnóstico for feito, registre aqui o resultado (data, estações em ordem e o que foi corrigido) e marque os
+itens 1, 2 e 3 como resolvidos.
+
 ## Visão geral
 
 | Fase | O quê | Afeta os usuários? |
