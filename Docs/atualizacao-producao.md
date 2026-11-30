@@ -210,7 +210,7 @@ fica no repositório)
 - Conferir as coordenadas das estações: estação sem coordenadas, ou em 0,0, não alcança ninguém.
 - Conferir os tipos de sensor cadastrados.
 
-### Commit seguinte a `669a541`: remoção do intervalo de envio das estações
+### `d2cd036`: remoção do intervalo de envio das estações
 
 **O que muda para quem usa**
 
@@ -231,7 +231,7 @@ fazer além do procedimento padrão.
 
 - Painel → **Alertas → Estações**: o formulário de uma estação abre e salva sem o campo de intervalo.
 
-### Modo de teste dos modelos e simulação sobre o histórico
+### `d2cd036`: modo de teste dos modelos e simulação sobre o histórico
 
 Itens 1 e 2 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md).
 

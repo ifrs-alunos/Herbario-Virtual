@@ -14,7 +14,7 @@ tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
 
 ---
 
-## 30/11/2026: modo de teste dos modelos e simulação sobre o histórico
+## 30/11/2026: modo de teste dos modelos e simulação sobre o histórico (`d2cd036`)
 
 Itens 1 e 2 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md). Objetivo: poder rodar vários modelos ao mesmo
 tempo sobre os dados das estações e compará-los sem incomodar os usuários.
@@ -64,7 +64,7 @@ destinatários.
 6 horas em teste, teste não barra produção, alerta manual sem modelos em teste, um alerta por doença, destinatários
 gravados, simulação (alertas certos, nada gravado nem enviado, acumulado do original intacto, período, CSV).
 
-## 30/11/2026: remoção do intervalo de envio das estações
+## 30/11/2026: remoção do intervalo de envio das estações (`d2cd036`)
 
 - Saíram o campo **Intervalo de envio (minutos)** da estação (`Station.report_interval_minutes`) e o peso
   `Station.accumulation_weight`, criados no `6aba75c`. `MathModel.process_accumulation` voltou a somar o valor inteiro
