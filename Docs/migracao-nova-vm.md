@@ -9,6 +9,57 @@ modelos matemáticos, usuários, vínculos com o Telegram e configurações.
 Documentos relacionados: [atualizacao-producao.md](atualizacao-producao.md) (deploy de versões novas) e
 [historico-de-implementacoes.md](historico-de-implementacoes.md).
 
+## Pendências da produção
+
+Pendências do sistema em produção que precisam ser resolvidas na primeira vez que o código atual rodar com os dados de
+produção. Isso acontece na atualização de versão do servidor atual (ver
+[atualizacao-producao.md](atualizacao-producao.md)) ou, se a migração for feita antes dela, na VM nova. Marque cada
+uma como resolvida, com a data, quando for feita.
+
+### Acumulados inflados herdados do código antigo
+
+**Situação:** pendente. Encontrada no teste de ponta a ponta de 30/11/2026, no ambiente local.
+
+**O problema.** A produção roda uma versão anterior ao `6aba75c`, com dois defeitos já corrigidos no código atual:
+
+- cada relatório era processado **duas vezes**, e o valor entrava em dobro no acumulado;
+- o alerta automático **não conseguia ser gravado** (faltava um campo obrigatório), então o acumulado nunca voltava a
+  zero depois de atingir o limite.
+
+O acumulado de cada modelo e estação (`ConditionWindow.current_accumulated_value`) pode, portanto, estar muito acima do
+real e crescendo há semanas. No teste local, o primeiro relatório processado pelo código novo encontrou 2,7 acumulados
+pelo código antigo e disparou o alerta com 3,6 em vez de 0,9.
+
+**O risco.** Com o código novo, o primeiro relatório favorável depois da atualização pode disparar **um alerta
+imediato, com valor inflado**, para todos os usuários com ponto de interesse perto da estação, sem que as condições
+atuais justifiquem.
+
+**O que fazer:** zerar os acumulados **depois do `migrate` e antes de o site voltar a receber relatórios**, para que cada
+modelo recomece a contar com o código novo.
+
+1. Antes da atualização, com o código antigo ainda no ar, registre os valores atuais (para o histórico e para decidir se
+   algum deve ser mantido):
+   ```bash
+   docker compose exec labfito python manage.py shell -c "from alerts.models.tempo_de_analise import ConditionWindow as W; [print(w.math_model_id, w.math_model.name, '|', w.station.station_id, '| acumulado', round(w.current_accumulated_value, 3), '| limite', w.math_model.alert_threshold, '| ativa', w.is_accumulation_active) for w in W.objects.select_related('math_model', 'station').order_by('math_model_id')]" > ~/acumulados-antes.txt
+   ```
+2. Na atualização, troque `docker compose up -d --build` + `migrate` por esta ordem, para que nenhum relatório seja
+   processado entre a migração e a limpeza:
+   ```bash
+   docker compose build
+   docker compose stop labfito bot
+   docker compose run --rm labfito python manage.py migrate
+   docker compose run --rm labfito python manage.py shell -c "from alerts.models.tempo_de_analise import ConditionWindow as W; print(W.objects.update(current_accumulated_value=0.0, is_accumulation_active=False, accumulation_start=None, accumulation_start_report=None, last_valid_report=None, expected_alert_time=None), 'janela(s) zerada(s)')"
+   docker compose up -d
+   ```
+   O campo `accumulation_start_report` só existe depois da migração `alerts/0008`: a limpeza tem de vir depois do
+   `migrate`.
+3. Confira que todos os acumulados estão em 0 (repita o comando do passo 1) e acompanhe os primeiros alertas no
+   histórico do painel.
+
+Os resultados já gravados (`MathModelResult`) e o histórico de alertas não são apagados: só o acumulado em curso
+recomeça. Na migração para a VM nova, se a limpeza já tiver sido feita na atualização do servidor atual, não há nada a
+repetir.
+
 ## Visão geral
 
 | Fase | O quê | Afeta os usuários? |

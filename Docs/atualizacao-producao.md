@@ -163,6 +163,11 @@ Mudanças já na `master` que ainda não foram implantadas, da mais antiga para 
 > qual é. Se for anterior a `2693485`, a atualização traz também os PRs #113 a #115 (permissões aditivas, telefone
 > opcional no perfil, coluna `profile_id` em `accounts_contribuition`); as migrações deles entram no mesmo `migrate`.
 
+> **Antes de implantar as entradas abaixo:** a produção tem acumulados inflados pelo código antigo, que podem disparar
+> alertas falsos logo depois da atualização. A limpeza muda a ordem dos passos 5 e 6 do procedimento padrão. Os
+> comandos e o porquê estão em
+> [migracao-nova-vm.md → Acumulados inflados herdados do código antigo](migracao-nova-vm.md#acumulados-inflados-herdados-do-código-antigo).
+
 ### `6aba75c`: alertas por ponto de interesse, estados da doença e correções do bot
 
 **O que muda para quem usa**
