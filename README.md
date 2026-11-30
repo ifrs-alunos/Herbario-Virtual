@@ -192,14 +192,9 @@ docker compose exec labfito python manage.py test alerts.tests.test_interest_poi
 ### Produção
 
 O repositório não tem deploy automático. Enviar código ao GitHub **não altera** o servidor: a atualização é feita no
-próprio servidor.
+próprio servidor, seguindo o guia [Docs/atualizacao-producao.md](Docs/atualizacao-producao.md). Ele tem o
+procedimento completo (backup, atualização, migrações, conferência e como desfazer) e a lista do que cada versão ainda
+não implantada exige no servidor.
 
-1. Faça um dump do banco antes de qualquer atualização que traga migrações.
-2. Atualize o código: `git pull`.
-3. Confira o `.env` do servidor. Ele deve ter `TELEGRAM_BOT_USERNAME=labfito_vacaria_bot` e o `TELEGRAM_BOT_TOKEN`
-   desse bot. O token é guardado pela equipe responsável e não fica no repositório.
-4. Recrie os containers: `docker compose up -d --build`.
-5. Aplique as migrações: `docker compose exec labfito python manage.py migrate`.
-
-O backup do servidor precisa cobrir, além do banco, as pastas `media/` e `media-ia/`. As imagens ficam nelas, e um dump
-do PostgreSQL não as inclui.
+**Toda mudança que exige algo no servidor** (migração, variável nova no `.env`, comando a rodar uma vez, dado a
+conferir) **entra na seção "Atualizações pendentes" desse guia, no mesmo commit ou PR.**
