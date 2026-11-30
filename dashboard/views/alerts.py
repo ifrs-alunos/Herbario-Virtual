@@ -19,122 +19,37 @@ from alerts.models import Station
 
 logger = logging.getLogger(__name__)
 
-def _create_constants(constants_string: str, saved_form) -> None:
-    """Cria constantes a partir de uma string formatada"""
-    if not constants_string:
-        return
-        
-    constants = constants_string.split(";")
-    for constant in constants:
-        if constant.strip():
-            try:
-                name, value = constant.split("=")
-                new_constant = Constant(name=name.strip(), value=value.strip(), mathmodel=saved_form)
-                new_constant.save()
-            except ValueError:
-                continue
-
-
-def _replace_values(exp: str, values_dict: dict) -> str:
-    """Substitui variáveis na expressão por seus valores"""
-    tokens = re.split(r'(\W+)', exp)
-    new_tokens = [values_dict.get(token, token) for token in tokens]
-    return "".join(new_tokens)
-
-
 class MathModelFormMixin:
     """Mixin para validação de formulários de modelos matemáticos"""
     
     def validate_form(self, form: MathModelForm) -> None:
-        """Valida e processa o formulário do modelo matemático - VERSÃO OTIMIZADA"""
+        """Grava o modelo e troca as constantes pelas do formulário.
+
+        A fórmula e as constantes já foram validadas por MathModelForm.clean.
+        Antes, salvar o modelo também apagava todos os resultados dele e tentava
+        recalcular os últimos 30 dias com um código que não produzia nada: o
+        histórico do modelo se perdia a cada edição. Agora os resultados ficam;
+        para ver como o modelo se sai com os dados já gravados, use o comando
+        simular_modelo.
+        """
+        from dashboard.forms.mathmodel_form import parse_constants
+
         try:
             with transaction.atomic():
                 math_model: MathModel = form.save(commit=False)
                 math_model.save()
-                
-                math_model.constant_set.all().delete()
-                
-                _create_constants(form.cleaned_data.get('constants', ''), math_model)
 
-                constants_dict = {
-                    name: str(value) 
-                    for name, value in math_model.constant_set.values_list('name', 'value')
-                }
+                texto = form.cleaned_data.get('constants') or ''
+                if texto.strip():
+                    math_model.constant_set.all().delete()
+                    for nome, valor in parse_constants(texto).items():
+                        Constant.objects.create(name=nome, value=valor, mathmodel=math_model)
 
-                exp = _replace_values(math_model.source_code, constants_dict)
-                
-                MathModelResult.objects.filter(mathmodel=math_model).delete()
-                
                 form.save_m2m()
-                
-                self._process_recent_data(math_model, exp)
-                
+
         except Exception as e:
             logger.error(f"Erro ao validar formulário: {e}")
             raise
-
-    def _process_recent_data(self, math_model, exp):
-        """Processa apenas dados recentes para evitar lentidão"""
-        from django.utils.timezone import timedelta
-        
-        time_threshold = now() - timedelta(days=30)
-        list_results = []
-
-        for station in math_model.stations.all():
-            station_results = self._process_station_data(station, exp, time_threshold, math_model)
-            list_results.extend(station_results)
-        
-        if list_results:
-            MathModelResult.objects.bulk_create(list_results, batch_size=100)
-
-    def _process_station_data(self, station, exp, time_threshold, math_model):
-        """Processa dados de uma estação específica"""
-        results = []
-        reports_by_hour = {}
-
-        relevant_sensors = station.sensor_set.filter(
-            type__name__in=['temperature', 'humidity', 'rain']
-        )
-
-        for sensor in relevant_sensors:
-            name = sensor.type.name
-
-            reports = sensor.reading_set.filter(
-                time__gte=time_threshold
-            ).annotate(
-                hour=TruncHour('time', is_dst=False)
-            ).values(
-                'hour'
-            ).annotate(
-                avg_value=Avg('value')
-            ).order_by("hour")
-
-            for report in reports:
-                hour = report['hour']
-                if hour not in reports_by_hour:
-                    reports_by_hour[hour] = {}
-                reports_by_hour[hour][name] = report['avg_value']
-
-        for hour, reports in reports_by_hour.items():
-            reports.setdefault('temperature', 0)
-            reports.setdefault('humidity', 0)
-            reports.setdefault('rain', 0)
-            
-            try:
-                new_exp = _replace_values(exp, reports)
-                result_value = float(numexpr.evaluate(new_exp))
-                
-                results.append(MathModelResult(
-                    value=result_value, 
-                    date=localtime(hour), 
-                    mathmodel=math_model,
-                    station=station
-                ))
-            except Exception as e:
-                print(f"Erro ao calcular expressão para hora {hour}: {e}")
-                continue
-        
-        return results
 
 class SensorListView(LoginRequiredMixin, ListView):
     model = Sensor

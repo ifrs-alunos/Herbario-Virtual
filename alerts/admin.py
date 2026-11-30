@@ -19,6 +19,7 @@ from .models import (
     AlertHistory,
     MathModelRequirement,
     InterestPoint,
+    Variable,
 )
 
 class MathModelForm(forms.ModelForm):
@@ -29,6 +30,23 @@ class MathModelForm(forms.ModelForm):
             'source_code': forms.Textarea(attrs={'rows': 4, 'cols': 80}),
             'alert_message': forms.Textarea(attrs={'rows': 3, 'cols': 80}),
         }
+
+    def clean(self):
+        """Confere a fórmula contra as variáveis cadastradas e as constantes do modelo.
+
+        No admin as constantes são cadastradas à parte (Constantes), depois de o
+        modelo existir: num modelo novo só a sintaxe e as funções são conferidas.
+        """
+        cleaned = super().clean()
+        source_code = cleaned.get('source_code')
+        if source_code:
+            constantes = self.instance.get_constants_dict() if self.instance.pk else {}
+            erros = MathModel.validate_formula(source_code, constantes.keys())
+            if not self.instance.pk:
+                erros = [e for e in erros if not e.startswith("Nome desconhecido")]
+            for erro in erros:
+                self.add_error('source_code', erro)
+        return cleaned
 
 class RequirementForm(forms.ModelForm):
     class Meta:
@@ -267,6 +285,7 @@ class MathModelAdmin(admin.ModelAdmin):
         'evaluation_period', 
         'require_continuous_reports', 
         'alert_threshold',
+        'accumulation_rule',
         'is_active',
         'mode',
         'require_minimum_hours',
@@ -293,7 +312,10 @@ class MathModelAdmin(admin.ModelAdmin):
             'fields': ('name', 'source_code', 'disease', 'stations', 'is_active', 'mode')
         }),
         ('Configurações de Alerta', {
-            'fields': ('evaluation_period', 'require_continuous_reports', 'alert_threshold', 'alert_message', 'min_positive_reports')
+            'fields': (
+                'accumulation_rule', 'window_hours', 'alert_threshold', 'alert_cooldown_hours', 'alert_message',
+                'evaluation_period', 'require_continuous_reports', 'min_positive_reports',
+            )
         }),
         ('Controle Temporal de Condições', {
             'fields': (
@@ -325,6 +347,14 @@ class RequirementAdmin(admin.ModelAdmin):
 class SensorInMathModelAdmin(admin.ModelAdmin):
     list_display = ('sensor', 'mathmodel', 'divider', 'in_graph')
     list_filter = ('mathmodel',)
+
+@admin.register(Variable)
+class VariableAdmin(admin.ModelAdmin):
+    """Variáveis que as fórmulas e os requisitos podem usar, e de que sensores vêm"""
+
+    list_display = ('name', 'label', 'unit', 'metrics', 'default_value')
+    search_fields = ('name', 'label', 'metrics')
+
 
 @admin.register(Constant)
 class ConstantAdmin(admin.ModelAdmin):

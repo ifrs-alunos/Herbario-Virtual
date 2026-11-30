@@ -27,27 +27,28 @@ class Report(BaseModel):
             print(f"📋 Relatório {self.id} criado - AGUARDANDO READINGS VIA SIGNAL")
 
     def get_sensor_data(self):
-        """Extrai dados APENAS dos sensores - FONTE PRINCIPAL"""
-        sensor_data = {
-            't': None,  # temperatura
-            'rh': None, # umidade
-            'rain': None # chuva
-        }
-        
+        """Valor de cada variável cadastrada (alerts.Variable) neste relatório.
+
+        A leitura de um sensor vai para a variável cuja lista de métricas contém a
+        métrica do tipo do sensor. Variável sem leitura fica None — o valor padrão
+        dela é aplicado só na hora de avaliar a fórmula (MathModel.variable_values).
+        t, rh e rain estão sempre presentes, mesmo que alguém apague a variável,
+        porque muito código ainda as lê diretamente.
+        """
+        from .variable import Variable
+
+        catalogo = Variable.catalog()
+        por_metrica = {metrica: nome for nome, metricas, _ in catalogo for metrica in metricas}
+
+        sensor_data = {'t': None, 'rh': None, 'rain': None}
+        sensor_data.update({nome: None for nome, _, _ in catalogo})
+
         if hasattr(self, 'readings') and self.readings.exists():
-            for reading in self.readings.all():
-                sensor_metric = reading.sensor.type.metric.lower()
-                value = reading.value
-                
-                if value is not None:
-                    if sensor_metric in ['dht_t', 'bmp_t', 'c', 'cs', 'k']:
-                        sensor_data['t'] = float(value)
-                    elif sensor_metric in ['dht_h', '%', 'ur', 'pct']:
-                        sensor_data['rh'] = float(value)
-                    elif sensor_metric in ['rain', 'mm']:
-                        sensor_data['rain'] = float(value)
-        
-        #print(f"📊 Dados extraídos dos sensores: {sensor_data}")
+            for reading in self.readings.select_related('sensor__type'):
+                nome = por_metrica.get((reading.sensor.type.metric or '').lower())
+                if nome and reading.value is not None:
+                    sensor_data[nome] = float(reading.value)
+
         return sensor_data
 
     def has_minimum_data(self):
@@ -68,14 +69,16 @@ class Report(BaseModel):
             
             if self.has_minimum_data():
                 print("✅ Dados mínimos atendidos pelos sensores")
-                risco_detectado = self._verificar_risco_por_requisitos()
-                self.risk_alert = risco_detectado
-                
-                print("🔄 Processando modelos matemáticos...")
-                self._processar_modelos_matematicos()
+                self.risk_alert = self._verificar_risco_por_requisitos()
             else:
-                print(f"❌ Dados insuficientes dos sensores para processamento")
+                print(f"❌ Sem temperatura e umidade: indicador de risco desligado")
                 self.risk_alert = False
+
+            # Cada modelo confere se o relatório tem as variáveis que a fórmula
+            # dele usa (MathModel.missing_variables): um modelo só de chuva roda
+            # mesmo sem temperatura e umidade.
+            print("🔄 Processando modelos matemáticos...")
+            self._processar_modelos_matematicos()
             
             self.processed = True
             self.processing = False
@@ -131,16 +134,15 @@ class Report(BaseModel):
             print(f"❌ Erro no processamento de modelos matemáticos: {e}")
 
     def processar_modelo(self, math_model):
-        """Processa este relatório para um modelo: requisitos, acumulado e alerta.
+        """Processa este relatório para um modelo: dados, requisitos, acumulado e alerta.
 
         É o mesmo caminho para o processamento normal e para a simulação de um
         modelo sobre o histórico (comando simular_modelo), para que os dois nunca
-        divirjam. Retorna o MathModelResult, ou None se o modelo não processou.
+        divirjam. Quem confere as variáveis e os requisitos é
+        MathModel.process_accumulation: relatório sem as variáveis do modelo é
+        ignorado; requisito não atendido zera o acumulado. Retorna o
+        MathModelResult, ou None se o modelo não processou.
         """
-        if not self._verificar_requisitos_do_modelo(math_model):
-            print(f"❌ Modelo {math_model.name} não atende requisitos - pulando")
-            return None
-
         print(f"🔍 Processando modelo: {math_model.name}")
 
         resultado = math_model.process_accumulation(self.station, self)

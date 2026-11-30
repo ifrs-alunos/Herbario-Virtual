@@ -1,5 +1,7 @@
 import numexpr
 import logging
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 from datetime import timedelta
@@ -8,10 +10,10 @@ import asyncio
 
 logger = logging.getLogger(__name__)
 
-# Um alerta automático não se repete dentro deste intervalo: nem do mesmo modelo
-# e estação (MathModel.trigger_alert), nem da mesma doença para o mesmo usuário
-# (MathModel._send_telegram_direct).
-ALERT_COOLDOWN = timedelta(hours=6)
+# Intervalo padrão entre dois alertas automáticos (MathModel.alert_cooldown_hours):
+# nem do mesmo modelo e estação (trigger_alert), nem da mesma doença para o
+# mesmo usuário (_send_telegram_direct).
+DEFAULT_ALERT_COOLDOWN_HOURS = 6
 
 
 class MathModel(BaseModel):
@@ -24,7 +26,40 @@ class MathModel(BaseModel):
         # envia nada a ninguém. Serve para comparar modelos com dados reais.
         TEST = 'test', 'Teste'
 
+    class AccumulationRule(models.TextChoices):
+        # Como o valor de cada relatório vira o número comparado com o limite
+        # (ConditionWindow.current_accumulated_value). Ver _accumulated_value.
+        SUM = 'sum', 'Soma até o limite'
+        INSTANT = 'instant', 'Valor do relatório'
+        WINDOW_SUM = 'window_sum', 'Soma das últimas N horas'
+        WINDOW_MEAN = 'window_mean', 'Média das últimas N horas'
+
+    WINDOW_RULES = (AccumulationRule.WINDOW_SUM, AccumulationRule.WINDOW_MEAN)
+
     name = models.CharField("Nome do modelo matemático", max_length=100, blank=False)
+    accumulation_rule = models.CharField(
+        "Regra de acumulação",
+        max_length=20,
+        choices=AccumulationRule.choices,
+        default=AccumulationRule.SUM,
+        help_text="Soma até o limite: cada relatório soma seu valor, até atingir o limite. "
+                  "Valor do relatório: compara o valor de cada relatório sozinho com o limite. "
+                  "Soma/Média das últimas N horas: compara a soma ou a média dos valores da janela.",
+    )
+    window_hours = models.PositiveIntegerField(
+        "Janela (horas)",
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(24 * 30)],
+        help_text="Tamanho da janela das regras \"Soma/Média das últimas N horas\".",
+    )
+    alert_cooldown_hours = models.PositiveIntegerField(
+        "Intervalo entre alertas (horas)",
+        default=DEFAULT_ALERT_COOLDOWN_HOURS,
+        validators=[MinValueValidator(1), MaxValueValidator(24 * 30)],
+        help_text="Depois de um alerta, o modelo não alerta de novo na mesma estação dentro deste intervalo, "
+                  "e quem recebeu não recebe outro alerta da mesma doença.",
+    )
     mode = models.CharField(
         "Modo",
         max_length=20,
@@ -68,75 +103,179 @@ class MathModel(BaseModel):
 
         return AlertHistory.Origin.TEST if self.is_test else AlertHistory.Origin.AUTOMATIC
 
+    @property
+    def alert_cooldown(self):
+        return timedelta(hours=self.alert_cooldown_hours or DEFAULT_ALERT_COOLDOWN_HOURS)
+
     def get_constants_dict(self):
         constants = self.constant_set.all()
         return {constant.name: constant.value for constant in constants}
 
+    # --- Fórmula -----------------------------------------------------------------
+
+    def formula_names(self):
+        """Nomes usados na fórmula (variáveis e constantes). Vazio se a fórmula for inválida."""
+        from alerts.formula import FormulaError, names_in
+
+        try:
+            return names_in(self.source_code)
+        except FormulaError:
+            return set()
+
+    def formula_variables(self):
+        """{nome: valor padrão} das variáveis cadastradas que a fórmula usa"""
+        from alerts.models.variable import Variable
+
+        nomes = self.formula_names()
+        return {nome: padrao for nome, _, padrao in Variable.catalog() if nome in nomes}
+
+    def missing_variables(self, data):
+        """Variáveis obrigatórias (sem valor padrão) da fórmula que faltam em `data`"""
+        return sorted(
+            nome for nome, padrao in self.formula_variables().items()
+            if data.get(nome) is None and padrao is None
+        )
+
+    @classmethod
+    def validate_formula(cls, source_code, constant_names, variable_names=None):
+        """Lista de erros da fórmula: sintaxe, funções e nomes desconhecidos.
+
+        Todo nome da fórmula tem de ser uma variável cadastrada (alerts.Variable)
+        ou uma constante do modelo, e uma constante não pode ter o nome de uma
+        variável. Usado pelo formulário do modelo, no painel e no admin.
+        """
+        from alerts.formula import FormulaError, names_in
+        from alerts.models.variable import Variable
+
+        if variable_names is None:
+            variable_names = {nome for nome, _, _ in Variable.catalog()}
+        constant_names = set(constant_names)
+
+        try:
+            nomes = names_in(source_code)
+        except FormulaError as e:
+            return [str(e)]
+
+        erros = []
+        conflito = constant_names & set(variable_names)
+        if conflito:
+            erros.append("Constante com o nome de uma variável: {}.".format(", ".join(sorted(conflito))))
+        desconhecidos = nomes - set(variable_names) - constant_names
+        if desconhecidos:
+            erros.append(
+                "Nome desconhecido na fórmula: {}. Use uma variável ({}) ou declare a constante.".format(
+                    ", ".join(sorted(desconhecidos)), ", ".join(sorted(variable_names)))
+            )
+        return erros
+
+    def variable_values(self, data):
+        """Valores das variáveis da fórmula, com o padrão de cada uma quando faltar"""
+        valores = {}
+        for nome, padrao in self.formula_variables().items():
+            valor = data.get(nome)
+            valores[nome] = float(valor) if valor is not None else padrao
+        return valores
+
     def evaluate_with_data(self, data: dict) -> float:
+        """Valor da fórmula com os dados de um relatório.
+
+        A fórmula é livre: usa as variáveis cadastradas (alerts.Variable) e as
+        constantes do modelo, e é avaliada pelo numexpr. Resultado inválido (NaN
+        ou infinito: divisão por zero, potência de base negativa...) ou erro na
+        avaliação viram 0. Quem garante que as variáveis obrigatórias existem é
+        process_accumulation (missing_variables); aqui, uma que falte também dá 0.
+        """
+        import math
+
         if not data:
             return 0.0
-        
-        variables_dict = {
-            't': data.get('t', 20) or 20,
-            'rh': data.get('rh', 0) or 0,
-            'rain': data.get('rain', 0) or 0,
-        }
-        
-        constants_dict = self.get_constants_dict()
-        local_dict = {**variables_dict, **constants_dict}
-        
-        required_constants = ['tbs', 'topt', 'tbi', 'rmax', 'c']
-        for const in required_constants:
-            if const not in constants_dict or constants_dict[const] is None:
-                logger.warning(f"Constante {const} não encontrada no modelo {self.name}")
-                return 0.0
-        
+
+        variaveis = self.variable_values(data)
+        if any(valor is None for valor in variaveis.values()):
+            return 0.0
+
+        local_dict = {**variaveis, **self.get_constants_dict()}
+
         try:
-            t = local_dict['t']
-            tbs = local_dict['tbs']
-            topt = local_dict['topt'] 
-            tbi = local_dict['tbi']
-            
-            if (tbs - topt) == 0 or (topt - tbi) == 0:
-                logger.warning(f"Divisão por zero evitada no modelo {self.name}")
-                return 0.0
-                
-            base = ((t - tbi) / (topt - tbi))
-            if base < 0:
-                logger.warning(f"Base negativa para exponenciação no modelo {self.name}")
-                return 0.0
-            
-            value = numexpr.evaluate(self.source_code, local_dict=local_dict)
-            result = float(value)
-            
-            import math
-            if math.isnan(result) or math.isinf(result):
-                logger.warning(f"Resultado nan/inf gerado no modelo {self.name}")
-                return 0.0
-                
-            return result
-            
+            result = float(numexpr.evaluate(self.source_code, local_dict=local_dict))
         except Exception as e:
             logger.error(f"Erro ao avaliar modelo {self.name}: {e}")
             return 0.0
 
-    def _relatorio_tem_dados_minimos(self, report):
-        """Verifica se o relatório tem dados mínimos usando APENAS sensores"""
-        return report.has_minimum_data()
+        if math.isnan(result) or math.isinf(result):
+            logger.warning(f"Resultado nan/inf gerado no modelo {self.name}")
+            return 0.0
+
+        return result
+
+    def clean(self):
+        if self.accumulation_rule in self.WINDOW_RULES and not self.window_hours:
+            raise ValidationError({'window_hours': "Informe a janela, em horas, para esta regra de acumulação."})
+
+    # --- Acumulação --------------------------------------------------------------
+
+    def _accumulated_value(self, condition_window, station, report, current_value):
+        """O número comparado com o limite depois deste relatório, conforme a regra.
+
+        - Soma até o limite: o acumulado anterior mais o valor do relatório.
+        - Valor do relatório: o próprio valor.
+        - Soma/Média das últimas N horas: soma ou média dos valores gravados deste
+          modelo e estação nas N horas até a hora do relatório, mais o atual. Só
+          contam os relatórios da acumulação em curso: um alerta ou um requisito
+          não atendido recomeçam a janela (ConditionWindow.accumulation_start_report).
+        """
+        from alerts.models.mathmodel_result import MathModelResult
+
+        regra = self.accumulation_rule
+
+        if regra == self.AccumulationRule.INSTANT:
+            return current_value
+
+        if regra in self.WINDOW_RULES:
+            fim = report.time
+            if timezone.is_naive(fim):
+                # Relatório criado por outro caminho (admin, comandos) com hora sem fuso
+                fim = timezone.make_aware(fim)
+            inicio = fim - timedelta(hours=self.window_hours or 1)
+            if condition_window.accumulation_start_report and condition_window.accumulation_start_report > inicio:
+                inicio = condition_window.accumulation_start_report
+            valores = list(
+                MathModelResult.objects.filter(
+                    mathmodel=self, station=station, date__gte=inicio, date__lte=fim,
+                ).values_list('value', flat=True)
+            ) + [current_value]
+            if regra == self.AccumulationRule.WINDOW_SUM:
+                return sum(valores)
+            return sum(valores) / len(valores)
+
+        anterior = condition_window.current_accumulated_value if condition_window.is_accumulation_active else 0.0
+        return anterior + current_value
 
     def process_accumulation(self, station, report):
+        """Processa um relatório para este modelo e estação.
+
+        1. Relatório sem alguma variável obrigatória da fórmula: ignorado, sem
+           mexer no acumulado.
+        2. Requisito do modelo não atendido: **zera** o acumulado (e cancela um
+           alerta agendado). Decisão de 30/11/2026 — ver Docs/sugestoes-e-melhorias.md, item 10.
+        3. Senão, calcula a fórmula, atualiza o acumulado conforme a regra
+           (_accumulated_value), verifica o limite e grava o MathModelResult.
+        """
         from alerts.models.mathmodel_result import MathModelResult
         from alerts.models.tempo_de_analise import ConditionWindow
-        
+
         try:
             print(f"🔍 Processando {self.name} para {station.alias} às {report.time}")
-            
-            if not self._relatorio_tem_dados_minimos(report):
-                print("❌ Sem dados mínimos")
+
+            current_data = report.get_sensor_data()
+
+            faltam = self.missing_variables(current_data)
+            if faltam:
+                print(f"❌ Relatório sem {', '.join(faltam)} - ignorado")
                 return None
-                
+
             if not self._verificar_requisitos_do_modelo_para_janela(report):
-                print("❌ Não atende requisitos - RESETANDO")
+                print("❌ Não atende requisitos - zerando o acumulado")
                 self._reset_accumulation_for_station(station)
                 return None
             
@@ -167,36 +306,30 @@ class MathModel(BaseModel):
                 condition_window.last_valid_report = current_time
                 condition_window.save()
             
-            current_data = report.get_sensor_data()
-            # Cada relatório soma ao acumulado o valor inteiro da fórmula, qualquer
-            # que seja a frequência de envio da estação.
+            # Cada relatório entra com o valor inteiro da fórmula, qualquer que
+            # seja a frequência de envio da estação.
             current_value = self.evaluate_with_data(current_data)
             print(f"🧮 Valor calculado: {current_value:.3f}")
-            
+
             if condition_window.is_accumulation_active:
                 print("📈 Acumulação já está ativa")
-                
-                condition_window.current_accumulated_value += current_value
-                condition_window.last_valid_report = current_time
-                condition_window.save()
-                
-                print(f"➕ Acumulado: {condition_window.current_accumulated_value:.3f}")
-                
-                self._check_and_trigger_alert(condition_window, report)
-                
             else:
                 print("🚀 Iniciando nova acumulação")
                 condition_window.accumulation_start = current_time
-                condition_window.last_valid_report = current_time
-                condition_window.current_accumulated_value = current_value
-                condition_window.is_accumulation_active = True
+                condition_window.accumulation_start_report = report.time
                 condition_window.expected_alert_time = None
-                condition_window.save()
-                
-                print(f"🎯 Primeiro valor: {current_value:.3f}")
-                print(f"🕒 Acumulação iniciada em: {current_time}")
-                
-                self._check_and_trigger_alert(condition_window, report)
+
+            condition_window.current_accumulated_value = self._accumulated_value(
+                condition_window, station, report, current_value,
+            )
+            condition_window.is_accumulation_active = True
+            condition_window.last_valid_report = current_time
+            condition_window.save()
+
+            print(f"➕ Acumulado ({self.get_accumulation_rule_display()}): "
+                  f"{condition_window.current_accumulated_value:.3f}")
+
+            self._check_and_trigger_alert(condition_window, report)
             
             result = MathModelResult.objects.create(
                 mathmodel=self,
@@ -221,7 +354,13 @@ class MathModel(BaseModel):
         from django.utils import timezone
         
         print(f"🔍 Verificando alerta para {condition_window.current_accumulated_value:.3f}")
-        
+
+        if self.alert_threshold is None:
+            # Modelo sem limite (ex.: em teste, ainda sendo calibrado): calcula e
+            # grava os resultados, mas não alerta
+            print("ℹ️ Modelo sem limite de alerta: só registra os resultados")
+            return False
+
         if condition_window.current_accumulated_value < self.alert_threshold:
             print(f"📊 Ainda não atingiu threshold: {condition_window.current_accumulated_value:.3f}/{self.alert_threshold}")
             return False
@@ -413,7 +552,7 @@ class MathModel(BaseModel):
                 math_model=self,
                 station=station,
                 origin=self.alert_origin,
-                timestamp__gte=timezone.now() - ALERT_COOLDOWN
+                timestamp__gte=timezone.now() - self.alert_cooldown
             ).exists()
 
             if alerta_recente:
@@ -425,7 +564,9 @@ class MathModel(BaseModel):
             disease_name = self.disease.name_disease if self.disease else "Doença"
             disease_description = getattr(self.disease, 'symptoms_disease', None) or "Condições favoráveis para desenvolvimento"
 
+            # Todas as variáveis do relatório ({lw}, {vento}...) e os nomes de sempre
             format_data = {
+                **{nome: valor for nome, valor in current_data.items() if valor is not None},
                 'value': accumulated_value,
                 'station': station.alias,
                 'disease': disease_name,
@@ -485,7 +626,7 @@ class MathModel(BaseModel):
             if ja_avisados:
                 alerta.details += (
                     f" | {ja_avisados} já avisado(s) desta doença nas últimas "
-                    f"{int(ALERT_COOLDOWN.total_seconds() // 3600)} h"
+                    f"{self.alert_cooldown_hours} h"
                 )
             alerta.save(update_fields=['details'])
 
@@ -499,8 +640,8 @@ class MathModel(BaseModel):
             return None
 
     def recently_alerted_users(self):
-        """TelegramUsers que já receberam um alerta automático desta doença nas
-        últimas 6 horas, de qualquer modelo ou estação.
+        """TelegramUsers que já receberam um alerta automático desta doença
+        dentro do intervalo entre alertas deste modelo, de qualquer modelo ou estação.
 
         Com vários modelos da mesma doença em produção, ou uma pessoa com pontos
         perto de duas estações, sem isto ela receberia um alerta de cada.
@@ -511,7 +652,7 @@ class MathModel(BaseModel):
 
         recentes = AlertHistory.objects.filter(
             origin=AlertHistory.Origin.AUTOMATIC,
-            timestamp__gte=timezone.now() - ALERT_COOLDOWN,
+            timestamp__gte=timezone.now() - self.alert_cooldown,
         )
         if self.disease_id:
             recentes = recentes.filter(math_model__disease_id=self.disease_id)
@@ -592,7 +733,7 @@ class MathModel(BaseModel):
             total_accumulated = 0.0
 
             for relatorio in relatorios_na_janela:
-                if self._relatorio_tem_dados_minimos(relatorio) and self._verificar_requisitos_do_modelo_para_janela(relatorio):
+                if not self.missing_variables(relatorio.get_sensor_data()) and self._verificar_requisitos_do_modelo_para_janela(relatorio):
                     valid_reports += 1
                     relatorio_data = self._extract_data_from_readings(relatorio)
                     valor_relatorio = self.evaluate_with_data(relatorio_data)
@@ -698,6 +839,7 @@ class MathModel(BaseModel):
             
             for window in condition_windows:
                 window.accumulation_start = None
+                window.accumulation_start_report = None
                 window.last_valid_report = None
                 window.expected_alert_time = None
                 window.current_accumulated_value = 0.0
@@ -735,6 +877,7 @@ class MathModel(BaseModel):
     def _reset_accumulation(self, condition_window):
         """Reseta completamente a acumulação"""
         condition_window.accumulation_start = None
+        condition_window.accumulation_start_report = None
         condition_window.last_valid_report = None
         condition_window.expected_alert_time = None
         condition_window.current_accumulated_value = 0.0

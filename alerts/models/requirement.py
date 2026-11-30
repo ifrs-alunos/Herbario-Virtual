@@ -49,7 +49,8 @@ class Requirement(BaseModel):
     custom_expression = models.TextField(
         "Expressão personalizada",
         blank=True,
-        help_text="Expressão customizada usando variáveis: t, rh, rain"
+        help_text="Para o parâmetro Personalizado. Usa as variáveis cadastradas (t, rh, rain e outras), "
+                  "com & (e) e | (ou). Ex.: (t >= 15) & (rh > 85)"
     )
     is_active = models.BooleanField("Ativo", default=True, help_text="Se desmarcado, este requisito será ignorado")
 
@@ -98,7 +99,10 @@ class Requirement(BaseModel):
                     
                 print(f"   Comparação: {humidity} {self.operator} {value} = {result}")
                 return result
-            
+
+            elif self.parameter == 'custom' and (self.custom_expression or '').strip():
+                return self._validate_custom_expression(sensor_data)
+
             print(f"❌ Não foi possível validar requisito {self.name}")
             return False
             
@@ -106,52 +110,65 @@ class Requirement(BaseModel):
             print(f"❌ Erro ao validar requisito {self.name}: {e}")
             return False
 
-    def _validate_standard_requirement(self, report) -> bool:
-        param_mapping = {
-            'temperature': {
-                'fields': ['temperatura', 'reading_temp'],
-                'name': 'Temperatura'
-            },
-            'humidity': {
-                'fields': ['umidade', 'reading_humidity'], 
-                'name': 'Umidade'
-            },
-        }
-        
-        param_info = param_mapping.get(self.parameter)
-        if not param_info:
-            return False
-            
-        report_value = None
-        for field_name in param_info['fields']:
-            if hasattr(report, field_name):
-                value = getattr(report, field_name, None)
-                if value is not None:
-                    report_value = value
-                    break
-        
-        if report_value is None:
+    def _validate_custom_expression(self, sensor_data) -> bool:
+        """Avalia a expressão personalizada com as variáveis do relatório.
+
+        Aceita qualquer variável cadastrada (alerts.Variable), com a sintaxe do
+        numexpr: `rh > 85`, `(t >= 15) & (t <= 28)`, `(rain > 0) | (rh > 95)`.
+        Variável sem leitura usa o valor padrão dela; sem padrão, o requisito
+        não é atendido.
+        """
+        import numexpr
+
+        from alerts.formula import FormulaError, names_in
+        from alerts.models.variable import Variable
+
+        expressao = self.custom_expression.strip()
+        try:
+            nomes = names_in(expressao)
+        except FormulaError as e:
+            print(f"❌ Expressão inválida no requisito {self.name}: {e}")
             return False
 
+        padroes = {nome: padrao for nome, _, padrao in Variable.catalog()}
+        valores = {}
+        for nome in nomes:
+            valor = sensor_data.get(nome)
+            if valor is None:
+                valor = padroes.get(nome)
+            if valor is None:
+                print(f"   Sem valor para {nome}: requisito não atendido")
+                return False
+            valores[nome] = float(valor)
+
         try:
-            report_value = float(report_value)
-            expression = f"{report_value} {self.operator} {self.value}"
-            result = eval(expression)
-            return bool(result)
-        except (TypeError, ValueError, Exception):
+            resultado = bool(numexpr.evaluate(expressao, local_dict=valores))
+        except Exception as e:
+            print(f"❌ Erro ao avaliar a expressão do requisito {self.name}: {e}")
             return False
 
-    def _validate_custom_expression(self, report) -> bool:
+        print(f"   Expressão: {expressao} = {resultado}")
+        return resultado
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        from alerts.formula import FormulaError, names_in
+        from alerts.models.variable import Variable
+
+        if self.parameter != 'custom':
+            return
+        if not (self.custom_expression or '').strip():
+            raise ValidationError({'custom_expression': "Informe a expressão do requisito personalizado."})
         try:
-            local_dict = {
-                't': report.temperatura or 0,
-                'rh': report.umidade or 0,
-                'rain': report.tempo_chuva or 0
-            }
-            result = numexpr.evaluate(self.custom_expression, local_dict=local_dict).item()
-            return bool(result)
-        except Exception:
-            return False
+            nomes = names_in(self.custom_expression)
+        except FormulaError as e:
+            raise ValidationError({'custom_expression': str(e)})
+        variaveis = {nome for nome, _, _ in Variable.catalog()}
+        desconhecidos = nomes - variaveis
+        if desconhecidos:
+            raise ValidationError({'custom_expression': "Variável desconhecida: {}. Cadastradas: {}.".format(
+                ", ".join(sorted(desconhecidos)), ", ".join(sorted(variaveis)))})
 
     def get_filter_condition(self):
         field_mapping = {

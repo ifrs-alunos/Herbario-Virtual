@@ -189,12 +189,21 @@ estão quebrados:
 docker compose exec labfito python manage.py test alerts.tests.test_interest_points
 ```
 
-### Modelos matemáticos: teste e simulação
+### Modelos matemáticos: cadastro, teste e simulação
+
+Modelos novos são cadastrados pelo painel (Alertas → Modelos Matemáticos), sem programar:
+
+- **Fórmula** livre, com as variáveis cadastradas no admin (**Variáveis**: `t`, `rh`, `rain` e as que forem criadas,
+  cada uma ligada às métricas dos tipos de sensor), as constantes do modelo e funções como `where`, `exp`, `log` e
+  `sqrt`. A fórmula é conferida ao salvar.
+- **Regra de acumulação**: soma até o limite, valor do relatório, ou soma ou média das últimas N horas.
+- **Intervalo entre alertas** (padrão 6 horas).
+- **Requisitos**: um relatório fora dos requisitos zera o acumulado do modelo na estação.
 
 Cada modelo matemático tem um **Modo**. Em **Produção**, envia os alertas pelo Telegram. Em **Teste**, calcula e
 registra no histórico os alertas que teria disparado (origem "Teste (não enviado)"), sem enviar nada: serve para
 avaliar modelos novos com os dados reais, em paralelo aos de produção. Uma pessoa recebe no máximo um alerta automático
-de cada doença a cada 6 horas, mesmo com vários modelos da doença em produção.
+de cada doença dentro do intervalo entre alertas do modelo, mesmo com vários modelos da doença em produção.
 
 Para avaliar um modelo com os relatórios já gravados, sem gravar nem enviar nada:
 
@@ -216,3 +225,7 @@ não implantada exige no servidor.
 
 **Toda mudança que exige algo no servidor** (migração, variável nova no `.env`, comando a rodar uma vez, dado a
 conferir) **entra na seção "Atualizações pendentes" desse guia, no mesmo commit ou PR.**
+
+A produção será levada para uma VM nova. O roteiro (backup, ensaio, corte, conferência e como voltar atrás) está em
+[Docs/migracao-nova-vm.md](Docs/migracao-nova-vm.md), que precisa acompanhar toda mudança de infraestrutura: serviço,
+volume, variável de ambiente, integração externa ou tarefa agendada nova.

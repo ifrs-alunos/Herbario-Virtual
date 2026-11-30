@@ -1,5 +1,6 @@
 from .base import BaseModel
 from .type_sensor import TypeSensor
+from .variable import Variable
 from .constant import Constant
 from .user_alert import UserAlert
 from .requirement import Requirement
@@ -18,6 +19,7 @@ from .tempo_de_analise import ConditionWindow, HourlyResult, AnalysisWindow
 __all__ = [
     "BaseModel",
     "TypeSensor",
+    "Variable",
     "Constant",
     "UserAlert",
     "Requirement",

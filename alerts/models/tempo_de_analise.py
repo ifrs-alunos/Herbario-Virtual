@@ -28,6 +28,10 @@ class ConditionWindow(BaseModel):
     station = models.ForeignKey('Station', on_delete=models.CASCADE)
     
     accumulation_start = models.DateTimeField("Início da acumulação", null=True)
+    # Hora (da estação) do relatório que abriu a acumulação em curso. As regras de
+    # janela (soma/média das últimas N horas) só contam relatórios a partir dela:
+    # um alerta ou um requisito não atendido zeram e recomeçam a janela.
+    accumulation_start_report = models.DateTimeField("Relatório que iniciou a acumulação", null=True, blank=True)
     last_valid_report = models.DateTimeField("Último relatório válido", null=True)
     expected_alert_time = models.DateTimeField("Horário esperado do alerta", null=True)
     

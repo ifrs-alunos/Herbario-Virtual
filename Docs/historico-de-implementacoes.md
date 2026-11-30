@@ -14,6 +14,99 @@ tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
 
 ---
 
+## 30/11/2026: cálculo generalizado dos modelos e requisito que zera o acumulado (commit seguinte a `39dc84b`)
+
+Itens 4 e 10 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md). Objetivo: cadastrar modelos novos pelo painel,
+sem programar.
+
+**Requisito não atendido zera o acumulado (item 10)**
+
+- Decisão da equipe: por enquanto, um relatório fora dos requisitos zera o acumulado do modelo na estação e cancela um
+  alerta agendado. `Report.processar_modelo` deixou de conferir os requisitos e pular o modelo; quem confere é
+  `MathModel.process_accumulation`, que zera.
+
+**Fórmula livre e variáveis**
+
+- [alerts/formula.py](../alerts/formula.py) lê a fórmula sem executá-la (`ast`): nomes usados, sintaxe e funções
+  permitidas do numexpr.
+- Tabela nova `Variable` ([variable.py](../alerts/models/variable.py)): nome na fórmula, descrição, unidade, métricas
+  dos tipos de sensor e valor para quando faltar. `Report.get_sensor_data` passou a montar os dados a partir dela, no
+  lugar da lista fixa de métricas; `t`, `rh` e `rain` continuam sempre presentes.
+- `MathModel.evaluate_with_data` avalia qualquer fórmula com as variáveis e as constantes do modelo. Saíram as
+  exigências próprias da ferrugem (as cinco constantes e a checagem de base negativa).
+- `MathModel.missing_variables`: o relatório precisa ter as variáveis obrigatórias que a fórmula usa (antes, sempre
+  temperatura e umidade). O processamento roda os modelos mesmo sem temperatura e umidade; cada modelo decide.
+- `MathModel.validate_formula`: usado pelo formulário do painel e pelo do admin ao salvar.
+
+**Regras de acumulação e intervalo entre alertas**
+
+- `MathModel.accumulation_rule` (soma até o limite, valor do relatório, soma e média das últimas N horas),
+  `window_hours` e `alert_cooldown_hours` (padrão 6; substitui a constante fixa). `_accumulated_value` calcula o número
+  comparado com o limite. As regras de janela usam os `MathModelResult` gravados, a partir de
+  `ConditionWindow.accumulation_start_report` (campo novo), que recomeça depois de um alerta ou requisito não atendido.
+
+**Requisitos e mensagem**
+
+- O requisito com parâmetro "Personalizado" passou a avaliar a expressão com qualquer variável cadastrada. Antes caía
+  sempre em "não atendido", porque uma versão antiga e sem uso de `_validate_custom_expression`, no fim do arquivo,
+  sobrescrevia a outra. As duas versões antigas sem uso foram removidas.
+- A mensagem do alerta aceita qualquer variável do relatório (`{lw}`...).
+
+**Painel e admin**
+
+- Formulário do modelo: regra de acumulação, janela, intervalo entre alertas, variáveis disponíveis vindas da tabela,
+  funções `where`, `exp`, `log` e `sqrt`, e um bloco com os erros de validação (antes os erros da fórmula e das
+  constantes não apareciam).
+- Admin: Variáveis, e os campos novos no modelo matemático.
+- **Corrigido:** salvar um modelo pelo painel apagava todos os resultados dele e tentava recalcular 30 dias com um código
+  que não produzia nada. Os resultados agora ficam (`MathModelFormMixin.validate_form`).
+- O CSV do `simular_modelo` tem uma coluna por variável, com `t`, `rh` e `rain` primeiro, na ordem de antes.
+
+**Preservação do modelo da ferrugem**
+
+- A migração `alerts/0008` reescreve a fórmula dos modelos com as cinco constantes da ferrugem como
+  `where(t < tbi, 0, <fórmula anterior>)`, a regra que antes estava no código. Reverso: tira o `where`.
+- Verificado: teste de equivalência com uma cópia do cálculo antigo em toda uma grade (t de −5 a 40 °C, cinco umidades,
+  três conjuntos de constantes, inclusive um de expoente inteiro), e a simulação do modelo local deu o mesmo CSV antes
+  e depois.
+- Mudanças de comportamento, ambas correções: 0 °C era tratado como 20 °C e agora vale 0 °C; um modelo sem as cinco
+  constantes da ferrugem, que sempre dava 0, agora calcula a sua fórmula.
+
+**Migração:** `alerts/0008_variaveis_regras_de_acumulacao`. Só adições: tabela de variáveis (já com `t`, `rh` e
+`rain`), três campos no modelo, um na janela de acumulação, o texto de ajuda da expressão do requisito e a fórmula da
+ferrugem com o `where`.
+
+**Rodada de verificação antes do commit.** Varredura de todas as telas do painel e do admin, dos comandos e de nomes
+removidos, mais testes novos. Corrigido:
+
+- Hora do relatório **sem fuso** quando a estação não envia `time` (`datetime.now()` em `ReportView`): as regras de
+  janela comparavam essa hora com horas gravadas, com fuso, e o modelo falhava sem gravar resultado. Agora a hora sempre
+  tem fuso (`timezone.now()`, e hora enviada sem fuso vale como hora de Brasília, como o Django já gravava). A hora
+  gravada não muda.
+- **Modelo sem limite de alerta** não gravava resultados (a comparação com o limite vazio dava erro). Agora calcula e
+  grava, só não alerta. Útil para modelos em teste, ainda sem limite definido.
+
+Encontrado e anotado em [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md), sem mudança (já existia): salvar um
+relatório pelo admin reprocessa todos os modelos sobre ele (item 9); três telas com erro 500 e o `import_database_cepadi`
+sem `pandas` (item 16).
+
+**Comando `resumo_dados`** ([resumo_dados.py](../alerts/management/commands/resumo_dados.py)): contagens de todas as
+tabelas, último relatório, variáveis e configuração completa de cada modelo, para comparar dois servidores com `diff`.
+Só lê o banco. Criado para a migração de VM.
+
+**Roteiro de migração para uma VM nova** ([migracao-nova-vm.md](migracao-nova-vm.md)): inventário do que compõe o
+sistema, levantamento no servidor atual, ensaio, corte, conferência, recriação dos modelos e como voltar atrás. Os dois
+caminhos de cópia do banco foram ensaiados localmente: dump completo → `pg_restore` (resumo idêntico ao original) e só
+os modelos em JSON → `loaddata` num banco vazio (modelos e variáveis idênticos). O ensaio corrigiu a lista do
+`dumpdata`, que não incluía as doenças, culturas e regiões de que os modelos dependem.
+
+**Testes:** [test_calculo_generalizado.py](../alerts/tests/test_calculo_generalizado.py), 41 testes: equivalência com o
+cálculo antigo, 0 °C, migração, validação da fórmula, painel (cria, recusa, não apaga resultados, mostra variáveis),
+admin recusa fórmula inválida, variável nova, modelo só de chuva, valor padrão, as quatro regras, requisito que zera,
+requisito personalizado, intervalo por modelo, mensagem com variável, relatório sem hora e sem fuso, modelo sem limite,
+horas mínimas, simulação com regra de janela e requisito, cadastro de variáveis, relatório sem leituras e
+`resumo_dados`.
+
 ## 30/11/2026: modo de teste dos modelos e simulação sobre o histórico (`d2cd036`)
 
 Itens 1 e 2 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md). Objetivo: poder rodar vários modelos ao mesmo

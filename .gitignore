@@ -26,10 +26,15 @@ Docs/CREDENCIAIS-LOCAIS.md
 *.credenciais.md
 # Documentação interna da equipe, mantida fora do repositório. Exceções: o guia de
 # atualização da produção, que precisa chegar ao servidor pelo git pull, a lista
-# de sugestões e melhorias e o histórico de implementações.
+# de sugestões e melhorias, o histórico de implementações e o roteiro de
+# migração para uma VM nova.
 Docs/*
 !Docs/atualizacao-producao.md
 !Docs/sugestoes-e-melhorias.md
 !Docs/historico-de-implementacoes.md
+!Docs/migracao-nova-vm.md
+# Configurações e memória de assistentes de código (Claude Code). A orientação para
+# quem desenvolve fica na documentação em Docs/ e no README.
+.claude/
 # Metadados do Finder (macOS)
 .DS_Store

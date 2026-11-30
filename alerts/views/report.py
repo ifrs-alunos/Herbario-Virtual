@@ -52,14 +52,23 @@ class ReportView(View):
         try:
             relatorio = Report(station=estacao)
             
+            # Sempre com fuso: o relatório segue em memória para o processamento
+            # dos modelos, e as regras de janela comparam esta hora com horas
+            # gravadas no banco (que têm fuso). Hora sem fuso vale como hora de
+            # Brasília (TIME_ZONE), como o Django já fazia ao gravar.
+            from django.utils import timezone
+
             if dados.get("time"):
                 try:
-                    relatorio.time = datetime.fromisoformat(dados.get("time").replace('Z', '+00:00'))
+                    hora = datetime.fromisoformat(dados.get("time").replace('Z', '+00:00'))
+                    if timezone.is_naive(hora):
+                        hora = timezone.make_aware(hora)
+                    relatorio.time = hora
                 except ValueError:
                     logger.warning("⚠️ Formato de data inválido, usando data atual")
-                    relatorio.time = datetime.now()
+                    relatorio.time = timezone.now()
             else:
-                relatorio.time = datetime.now()
+                relatorio.time = timezone.now()
                 
             relatorio.save()
             logger.info(f"✅ Relatório criado: ID {relatorio.id}")

@@ -14,6 +14,22 @@
         <div class="card-body">
             <form method="POST" id="form-mathmodel">
                 {% csrf_token %}
+
+                {% if form.errors %}
+                    <div class="alert alert-danger">
+                        <strong>Corrija os campos abaixo:</strong>
+                        <ul class="mb-0">
+                            {% for field in form %}
+                                {% for error in field.errors %}
+                                    <li>{{ field.label }}: {{ error }}</li>
+                                {% endfor %}
+                            {% endfor %}
+                            {% for error in form.non_field_errors %}
+                                <li>{{ error }}</li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                {% endif %}
                 
                 <div class="row">
                     <div class="col-md-6">
@@ -42,10 +58,11 @@
                     <label for="id_source_code" class="form-label">Fórmula Matemática *</label>
                     <textarea name="source_code" id="id_source_code" class="form-control" rows="4" required placeholder="Digite a fórmula matemática...">{{ form.source_code.value|default:'' }}</textarea>
                     <small class="form-text text-muted">
-                        <i class="fas fa-info-circle"></i> Variáveis disponíveis: 
-                        <span class="badge bg-primary" onclick="insertInFormula('t')">t</span>
-                        <span class="badge bg-primary" onclick="insertInFormula('rh')">rh</span>
-                        <span class="badge bg-primary" onclick="insertInFormula('rain')">rain</span>
+                        <i class="fas fa-info-circle"></i> Variáveis disponíveis
+                        (cadastradas no admin, em Variáveis):
+                        {% for variable in form.variables %}
+                            <span class="badge bg-primary" title="{{ variable.label }}{% if variable.unit %} ({{ variable.unit }}){% endif %}{% if variable.default_value is None %} — obrigatória{% else %} — se faltar, vale {{ variable.default_value }}{% endif %}" onclick="insertInFormula('{{ variable.name }}')">{{ variable.name }}</span>
+                        {% endfor %}
                         
                         <br>Constantes disponíveis: 
                         <span id="formulaVariables">
@@ -59,6 +76,10 @@
                         <span class="badge bg-info" onclick="insertInFormula(' / ')">/</span>
                         <span class="badge bg-info" onclick="insertInFormula(' ** ')">**</span>
                         <span class="badge bg-info" onclick="insertInFormula('( )')">( )</span>
+                        <span class="badge bg-info" onclick="insertInFormula('where(, 0, )')" title="where(condição, valor se verdadeira, valor se falsa)">where</span>
+                        <span class="badge bg-info" onclick="insertInFormula('exp()')">exp</span>
+                        <span class="badge bg-info" onclick="insertInFormula('log()')">log</span>
+                        <span class="badge bg-info" onclick="insertInFormula('sqrt()')">sqrt</span>
                         
                         <br>
                         <em>Clique para inserir na fórmula</em>
@@ -95,6 +116,24 @@
                     <div class="col-md-6">
                         <div class="form-group">
                             {{ form.mode|as_crispy_field }}
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            {{ form.alert_cooldown_hours|as_crispy_field }}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            {{ form.accumulation_rule|as_crispy_field }}
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            {{ form.window_hours|as_crispy_field }}
                         </div>
                     </div>
                 </div>

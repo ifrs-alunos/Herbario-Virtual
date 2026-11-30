@@ -20,6 +20,8 @@ Este arquivo acompanha o desenvolvimento. A regra:
 3. **Depois do deploy**, quem implantou move as entradas para o [Histórico](#histórico-de-implantações), com a data e o
    commit que ficou em produção, e anota o que fugiu do esperado.
 4. Se o procedimento padrão mudar (um passo novo para todas as atualizações), mude a seção dele, não só a entrada.
+5. Se a mudança for de infraestrutura (serviço, volume, variável de ambiente, integração externa, tarefa agendada),
+   atualize também o roteiro de [migração para uma VM nova](migracao-nova-vm.md).
 
 ## Antes de começar
 
@@ -262,6 +264,75 @@ Nenhum além do procedimento padrão.
   longo pode demorar alguns minutos e não interfere no processamento das estações.
 - **Não usar** os comandos `recriar_janelas` e `testar_alertas` em produção: eles podem enviar alertas reais (item 9
   das sugestões).
+
+### Commit seguinte a `39dc84b`: cálculo generalizado dos modelos e requisito que zera o acumulado
+
+Itens 4 e 10 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md).
+
+**O que muda para quem usa**
+
+- Modelos novos podem ter qualquer fórmula sobre as variáveis cadastradas (admin → **Variáveis**), escolher a regra de
+  acumulação (soma até o limite, valor do relatório, soma ou média das últimas N horas) e o intervalo entre alertas
+  (padrão 6 horas). A fórmula é conferida ao salvar.
+- Um relatório fora dos requisitos de um modelo **zera** o acumulado dele na estação. Antes o acumulado ficava parado.
+  Isso pode atrasar alertas em relação ao comportamento anterior, quando houver requisitos cadastrados.
+- Salvar um modelo pelo painel não apaga mais os resultados dele.
+- Para os modelos existentes, o cálculo é o mesmo, com duas correções: 0 °C deixa de valer como 20 °C, e um modelo sem
+  as cinco constantes da ferrugem (`tbs`, `topt`, `tbi`, `rmax`, `c`), que sempre dava 0, passa a calcular a fórmula.
+
+**Migrações**
+
+| Migração | O que faz |
+|---|---|
+| `alerts/0008_variaveis_regras_de_acumulacao` | Cria a tabela de variáveis (com `t`, `rh` e `rain`), os campos de regra, janela e intervalo do modelo (padrão = comportamento anterior) e um campo na janela de acumulação. Reescreve a fórmula dos modelos da ferrugem como `where(t < tbi, 0, ...)`, regra que antes ficava no código. Nada é excluído |
+
+**Passos específicos: deploy em duas etapas, para comparar o modelo da ferrugem antes e depois**
+
+O `simular_modelo` chega no mesmo deploy que a mudança do cálculo. Para ter o "antes" com dados de produção:
+
+1. Etapa 1, código anterior ao cálculo generalizado: depois do backup, em vez de `git pull origin master`:
+   ```bash
+   git fetch origin
+   git checkout 39dc84b
+   docker compose up -d --build
+   docker compose exec labfito python manage.py migrate
+   ```
+2. Para cada modelo em produção (o id aparece no admin, na lista de Modelos matemáticos), gravar a simulação dos
+   últimos meses:
+   ```bash
+   docker compose exec labfito python manage.py simular_modelo <id> --inicio <AAAA-MM-DD> --csv /code/antes-<id>.csv
+   ```
+3. Etapa 2, código atual:
+   ```bash
+   git checkout master
+   git pull origin master
+   docker compose up -d --build
+   docker compose exec labfito python manage.py migrate
+   docker compose exec labfito python manage.py simular_modelo <id> --inicio <AAAA-MM-DD> --csv /code/depois-<id>.csv
+   diff antes-<id>.csv depois-<id>.csv
+   ```
+4. O `diff` deve sair vazio, a não ser:
+   - em relatórios com exatamente 0 °C (antes valiam como 20 °C);
+   - em modelos com requisitos cadastrados: agora um relatório fora dos requisitos zera o acumulado, o que muda os
+     valores acumulados e pode adiar alertas.
+   Qualquer outra diferença: pare e investigue antes de seguir. Para voltar, use [Como desfazer](#como-desfazer).
+5. Apague os CSVs da pasta do projeto (`rm antes-*.csv depois-*.csv`).
+
+**Conferências**
+
+- Admin → **Variáveis**: `t`, `rh` e `rain`, com as métricas de antes.
+- Admin → **Modelos matemáticos**: a fórmula do modelo da ferrugem começa com `where(t < tbi, 0, `.
+- Tipos de sensor cujas métricas não alimentam nenhuma variável (as leituras deles não entram em nenhum modelo):
+  ```bash
+  docker compose exec labfito python manage.py shell -c "from alerts.models import TypeSensor, Variable; m={x for _, ms, _ in Variable.catalog() for x in ms}; print([(t.name, t.metric) for t in TypeSensor.objects.all() if (t.metric or '').lower() not in m])"
+  ```
+  Uma lista vazia é o esperado. Se aparecer algum tipo que devia contar (por exemplo, temperatura com uma métrica
+  diferente), acrescente a métrica à variável certa no admin.
+- Painel → **Modelos Matemáticos** → editar um modelo e salvar sem mudar nada: salva sem erro e os resultados continuam
+  lá (admin → Resultados dos modelos matemáticos).
+- Comando novo `resumo_dados`, que só lê o banco: `docker compose exec labfito python manage.py resumo_dados`. Mostra as
+  contagens e a configuração de cada modelo. Guarde a saída: ela será a referência para a
+  [migração para uma VM nova](migracao-nova-vm.md).
 
 ## Histórico de implantações
 

@@ -111,6 +111,13 @@ class Command(BaseCommand):
     # --- Simulação -------------------------------------------------------------
 
     def _simular(self, original, estacoes, relatorios):
+        from alerts.models import Variable
+
+        # t, rh e rain primeiro, na ordem de sempre, para que o CSV de antes e o de
+        # depois de uma mudança possam ser comparados com diff
+        cadastradas = [nome for nome, _, _ in Variable.catalog()]
+        self.variaveis = [n for n in ('t', 'rh', 'rain') if n in cadastradas] + \
+            sorted(n for n in cadastradas if n not in ('t', 'rh', 'rain'))
         linhas = []
         alertas = []
 
@@ -132,9 +139,8 @@ class Command(BaseCommand):
                     linhas.append({
                         'hora': timezone.localtime(relatorio.time).strftime('%Y-%m-%d %H:%M:%S'),
                         'estacao': relatorio.station.station_id,
-                        't': dados.get('t'),
-                        'rh': dados.get('rh'),
-                        'rain': dados.get('rain'),
+                        # Uma coluna por variável cadastrada (t, rh, rain e as que vierem)
+                        **{nome: dados.get(nome) for nome in self.variaveis},
                         'processado': resultado is not None,
                         'valor': round(resultado.value, 4) if resultado else None,
                         'acumulado': round(resultado.accumulated_value, 4) if resultado else None,
@@ -182,7 +188,7 @@ class Command(BaseCommand):
     # --- Saída -----------------------------------------------------------------
 
     def _gravar_csv(self, caminho, linhas):
-        campos = ['hora', 'estacao', 't', 'rh', 'rain', 'processado', 'valor', 'acumulado', 'alerta']
+        campos = ['hora', 'estacao'] + self.variaveis + ['processado', 'valor', 'acumulado', 'alerta']
         with open(caminho, 'w', newline='', encoding='utf-8') as arquivo:
             escritor = csv.DictWriter(arquivo, fieldnames=campos)
             escritor.writeheader()
