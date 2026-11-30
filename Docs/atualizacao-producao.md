@@ -265,7 +265,7 @@ Nenhum além do procedimento padrão.
 - **Não usar** os comandos `recriar_janelas` e `testar_alertas` em produção: eles podem enviar alertas reais (item 9
   das sugestões).
 
-### Commit seguinte a `39dc84b`: cálculo generalizado dos modelos e requisito que zera o acumulado
+### `463d4bf`: cálculo generalizado dos modelos e requisito que zera o acumulado
 
 Itens 4 e 10 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md).
 

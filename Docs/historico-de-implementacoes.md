@@ -14,7 +14,7 @@ tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
 
 ---
 
-## 30/11/2026: cálculo generalizado dos modelos e requisito que zera o acumulado (commit seguinte a `39dc84b`)
+## 30/11/2026: cálculo generalizado dos modelos e requisito que zera o acumulado (`463d4bf`)
 
 Itens 4 e 10 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md). Objetivo: cadastrar modelos novos pelo painel,
 sem programar.
