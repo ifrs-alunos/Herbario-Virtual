@@ -14,6 +14,7 @@
                 <thead>
                     <tr>
                         <th>Data/Hora</th>
+                        <th>Origem</th>
                         <th>Modelo</th>
                         <th>Estação</th>
                         <th>Valor</th>
@@ -24,8 +25,9 @@
                     {% for alert in alert_history_list %}
                     <tr>
                         <td>{{ alert.timestamp|date:"d/m/Y H:i" }}</td>
+                        <td>{{ alert.get_origin_display }}</td>
                         <td>{{ alert.math_model.name }}</td>
-                        <td>{{ alert.station.alias }}</td>
+                        <td>{{ alert.station_label }}</td>
                         <td>{{ alert.calculated_value|floatformat:3 }}</td>
                         <td>{{ alert.alert_message|truncatewords:10 }}</td>
                     </tr>

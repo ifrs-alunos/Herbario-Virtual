@@ -2,25 +2,29 @@ import os
 import shutil
 import tempfile
 from datetime import timedelta
-from io import BytesIO
+from io import BytesIO, StringIO
 from unittest.mock import Mock, patch
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib.auth.models import Group, User
+from django.core.management import call_command
+from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
 
 from accounts.models import Profile
-from disease.models import Culture, Disease
+from disease.models import Culture, Disease, DiseaseState
+from disease.forms import DiseaseForm
 from telegram_bot.models import TelegramUser, TelegramPhoto
 from telegram_bot.signals import sync_profile_link
 from telegram_bot.services import (
     PENDING_BATCH_WINDOW, BotRole, LinkStatus, PhotoPermission, bot_role, broadcast_alert,
     discard_pending_photo, get_link_state, link_by_telegram_username, pending_photos,
     approve_training_photo, parse_numbered_descriptions, pending_description_numbers,
-    photo_permission, register_pending_photo, reject_training_photo, request_descriptions,
+    photo_permission, ProfileTelegramState, profile_telegram_status,
+    register_pending_photo, reject_training_photo, request_descriptions,
     save_descriptions, site_url, store_photo_file,
 )
 
@@ -40,13 +44,15 @@ def criar_catalogo():
     soja = Culture.objects.create(name='Soja')
     ferrugem = Disease.objects.create(
         name_disease='Ferrugem asiática', scientific_name_disease='Phakopsora pachyrhizi',
-        culture_disease=soja, symptoms_disease='Pústulas nas folhas', states=['doente', 'saudável'],
+        culture_disease=soja, symptoms_disease='Pústulas nas folhas',
     )
+    doente = ferrugem.states.create(name='doente')
+    saudavel = ferrugem.states.create(name='saudável')
     oidio = Disease.objects.create(
         name_disease='Oídio', scientific_name_disease='Erysiphe diffusa',
         culture_disease=soja, symptoms_disease='Pó branco nas folhas',
     )
-    return soja, ferrugem, oidio, 'doente', 'saudável'
+    return soja, ferrugem, oidio, doente, saudavel
 
 
 def descrever(photo, texto='Folha de soja'):
@@ -262,8 +268,8 @@ class RevisaoImagemTreinoTests(TestCase):
 
     def nome_esperado(self, photo, estado='doente', ext='.jpg'):
         data = timezone.localtime(photo.received_at).strftime('%Y-%m-%d')
-        return 'training/approved/{}_{}_soja_ferrugem-asiatica_{}{}'.format(
-            data, photo.telegram_user.chat_id, estado, ext)
+        return 'training/approved/soja/ferrugem-asiatica/{0}/{1}_{2}_soja_ferrugem-asiatica_{0}{3}'.format(
+            estado, data, photo.telegram_user.chat_id, ext)
 
     def test_aprovar_categoriza_e_move_para_approved(self):
         photo = self.gravada()
@@ -308,6 +314,29 @@ class RevisaoImagemTreinoTests(TestCase):
 
         self.assertEqual(aprovada.image.name, self.nome_esperado(photo, ext='.png'))
         self.assertTrue(os.path.exists(aprovada.image.path))
+
+    def test_comando_organiza_aprovadas_antigas_em_pastas(self):
+        aprovada = self.aprovar(self.gravada())
+        # Como ficavam antes: soltas em training/approved/
+        antigo = 'training/approved/{}'.format(os.path.basename(aprovada.image.name))
+        os.replace(aprovada.image.path, aprovada.image.storage.path(antigo))
+        TelegramPhoto.objects.filter(pk=aprovada.pk).update(image=antigo)
+
+        call_command('organize_approved_photos', '--dry-run', stdout=StringIO())
+        aprovada.refresh_from_db()
+        self.assertEqual(aprovada.image.name, antigo)
+
+        call_command('organize_approved_photos', stdout=StringIO())
+        aprovada.refresh_from_db()
+        organizada = aprovada.image.name
+        self.assertEqual(os.path.dirname(organizada), 'training/approved/soja/ferrugem-asiatica/doente')
+        self.assertTrue(os.path.exists(aprovada.image.path))
+        self.assertFalse(os.path.exists(aprovada.image.storage.path(antigo)))
+
+        # Rodar de novo não mexe no que já está no lugar
+        call_command('organize_approved_photos', stdout=StringIO())
+        aprovada.refresh_from_db()
+        self.assertEqual(aprovada.image.name, organizada)
 
     def test_estado_de_outra_doenca_e_recusado(self):
         photo = self.gravada()
@@ -420,30 +449,53 @@ class RevisaoImagemTreinoTests(TestCase):
 
 
 class EstadosDaDoencaTests(TestCase):
-    """Os estados ficam numa lista dentro da própria doença"""
+    """Os estados são um modelo à parte (DiseaseState); cada um pertence a uma doença"""
 
-    def test_cada_doenca_tem_a_sua_lista(self):
-        _, ferrugem, oidio, _, _ = criar_catalogo()
+    def nomes(self, disease):
+        return list(disease.states.values_list('name', flat=True))
 
-        self.assertEqual(ferrugem.states, ['doente', 'saudável'])
-        self.assertEqual(oidio.states, [])
+    def test_cada_doenca_tem_os_seus(self):
+        _, ferrugem, oidio, doente, _ = criar_catalogo()
 
-    def test_save_limpa_espacos_e_itens_vazios(self):
-        _, ferrugem, _, _, _ = criar_catalogo()
-        ferrugem.states = [' doente ', '', '  ', 'saudável']
-        ferrugem.save()
+        self.assertEqual(self.nomes(ferrugem), ['doente', 'saudável'])
+        self.assertEqual(self.nomes(oidio), [])
+        self.assertEqual(doente.disease, ferrugem)
 
-        ferrugem.refresh_from_db()
-        self.assertEqual(ferrugem.states, ['doente', 'saudável'])
+    def test_slug_sem_acento_e_unico_por_doenca(self):
+        _, ferrugem, oidio, _, saudavel = criar_catalogo()
+
+        self.assertEqual(saudavel.slug, 'saudavel')
+        # Outra doença pode ter um estado de mesmo nome
+        self.assertEqual(oidio.states.create(name='Saudável').slug, 'saudavel')
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ferrugem.states.create(name='Saudavel')
 
     def test_add_state_nao_duplica_ignorando_maiusculas(self):
-        _, ferrugem, _, _, _ = criar_catalogo()
+        _, ferrugem, _, doente, _ = criar_catalogo()
 
-        self.assertEqual(ferrugem.add_state('Doente'), 'doente')
-        self.assertEqual(ferrugem.add_state(' esporulando '), 'esporulando')
+        self.assertEqual(ferrugem.add_state('Doente'), doente)
+        self.assertEqual(ferrugem.add_state(' esporulando ').name, 'esporulando')
 
-        ferrugem.refresh_from_db()
-        self.assertEqual(ferrugem.states, ['doente', 'saudável', 'esporulando'])
+        self.assertEqual(self.nomes(ferrugem), ['doente', 'saudável', 'esporulando'])
+
+    def test_formulario_da_doenca_sincroniza_a_lista(self):
+        soja, ferrugem, _, doente, _ = criar_catalogo()
+        dados = {
+            'name_disease': ferrugem.name_disease, 'scientific_name_disease': ferrugem.scientific_name_disease,
+            'culture_disease': soja.pk, 'symptoms_disease': ferrugem.symptoms_disease,
+        }
+
+        self.assertEqual(DiseaseForm(instance=ferrugem)['states'].value(), 'doente, saudável')
+
+        form = DiseaseForm({**dados, 'states': ' Doente, , esporulando, esporulando '}, instance=ferrugem)
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+
+        self.assertEqual(self.nomes(ferrugem), ['doente', 'esporulando'])
+        # O que já existia continua o mesmo registro
+        self.assertTrue(ferrugem.states.filter(pk=doente.pk).exists())
+
+        self.assertFalse(DiseaseForm({**dados, 'states': 'doente, !!!'}, instance=ferrugem).is_valid())
 
 
 @override_settings(AI_MEDIA_ROOT=TEMP_AI_MEDIA_ROOT)
@@ -584,7 +636,7 @@ class PainelModelosIATests(TestCase):
         dados.setdefault('culture', self.soja.pk)
         dados.setdefault('disease', self.ferrugem.pk)
         if 'new_state' not in dados:
-            dados.setdefault('state', self.doente)
+            dados.setdefault('state', self.doente.pk)
         return self.client.post(
             reverse('dashboard:ai_model_photo_approve', args=[self.photo.pk]), dados, follow=True)
 
@@ -639,7 +691,7 @@ class PainelModelosIATests(TestCase):
         self.assertRedirects(resposta, reverse('dashboard:ai_model_review'))
         self.assertContains(resposta, 'aprovada e salva no treino')
         self.photo.refresh_from_db()
-        self.assertTrue(self.photo.image.name.startswith('training/approved/'))
+        self.assertTrue(self.photo.image.name.startswith('training/approved/soja/ferrugem-asiatica/doente/'))
         self.assertTrue(self.photo.image.name.endswith('_654_soja_ferrugem-asiatica_doente.jpg'))
         self.assertEqual(self.photo.review_status, 'approved')
         self.assertEqual(self.photo.reviewed_by, admin)
@@ -651,18 +703,19 @@ class PainelModelosIATests(TestCase):
 
         self.aprovar(disease=self.oidio.pk, new_state=' esporulando ')
 
-        self.oidio.refresh_from_db()
-        self.assertEqual(self.oidio.states, ['esporulando'])
+        self.assertEqual(list(self.oidio.states.values_list('name', flat=True)), ['esporulando'])
         self.photo.refresh_from_db()
-        self.assertEqual(self.photo.disease_state, 'esporulando')
+        self.assertEqual(self.photo.disease_state, self.oidio.states.get(slug='esporulando'))
+        # Estado novo ganha a sua pasta já na primeira aprovação
+        self.assertTrue(self.photo.image.name.startswith('training/approved/soja/oidio/esporulando/'))
+        self.assertTrue(os.path.exists(self.photo.image.path))
 
     def test_novo_estado_com_nome_existente_reaproveita(self):
         self.entrar('admins')
 
         self.aprovar(new_state='Doente')
 
-        self.ferrugem.refresh_from_db()
-        self.assertEqual(self.ferrugem.states, ['doente', 'saudável'])
+        self.assertEqual(list(self.ferrugem.states.values_list('name', flat=True)), ['doente', 'saudável'])
         self.photo.refresh_from_db()
         self.assertEqual(self.photo.disease_state, self.doente)
 
@@ -674,15 +727,15 @@ class PainelModelosIATests(TestCase):
             {'culture': outra.pk},                         # doença não é da planta
             {'disease': self.oidio.pk},                    # estado não é da doença
             {'state': ''},                                 # sem estado
-            {'new_state': 'novo', 'state': self.doente},  # os dois
+            {'new_state': 'novo', 'state': self.doente.pk},  # os dois
+            {'new_state': '!!!'},                           # novo estado sem slug
         ]
         for dados in casos:
             resposta = self.aprovar(**dados)
             self.assertContains(resposta, 'não aprovada', msg_prefix=str(dados))
 
         self.assertTrue(TelegramPhoto.objects.awaiting_approval().filter(pk=self.photo.pk).exists())
-        for disease in Disease.objects.all():
-            self.assertNotIn('novo', disease.states)
+        self.assertFalse(DiseaseState.objects.filter(slug='novo').exists())
 
     def test_admin_reprova_por_post(self):
         admin = self.entrar('admins')
@@ -713,8 +766,7 @@ class PainelModelosIATests(TestCase):
         resposta = self.aprovar(new_state='outro')
         self.assertContains(resposta, 'já foi revisada')
         # O estado digitado não sobra quando a aprovação não acontece
-        self.ferrugem.refresh_from_db()
-        self.assertNotIn('outro', self.ferrugem.states)
+        self.assertFalse(self.ferrugem.states.filter(slug='outro').exists())
         self.assertTrue(TelegramPhoto.objects.filter(pk=self.photo.pk).exists())
 
 
@@ -953,6 +1005,131 @@ class GetLinkStateTests(TestCase):
         self.assertEqual(get_link_state(302), 'linked')
 
 
+@override_settings(TELEGRAM_BOT_USERNAME='labfito_teste_bot')
+class ProfileTelegramStatusTests(TestCase):
+    """O que a tela "Dados pessoais" diz que falta para receber os alertas"""
+
+    def test_sem_arroba(self):
+        profile = criar_profile('ana', 'ana@exemplo.com')
+
+        status = profile_telegram_status(profile)
+
+        self.assertEqual(status.state, ProfileTelegramState.EMPTY)
+        self.assertEqual(status.bot_url, 'https://t.me/labfito_teste_bot')
+
+    def test_arroba_salvo_sem_start(self):
+        profile = criar_profile('ana', 'ana@exemplo.com', telegram_username='ana_tg')
+
+        status = profile_telegram_status(profile)
+
+        self.assertEqual(status.state, ProfileTelegramState.PENDING)
+        self.assertEqual(status.username, 'ana_tg')
+
+    def test_vinculado(self):
+        profile = criar_profile('ana', 'ana@exemplo.com', telegram_username='ana_tg')
+        TelegramUser.objects.create(chat_id=400, username='ana_tg', profile=profile)
+
+        self.assertEqual(profile_telegram_status(profile).state, ProfileTelegramState.LINKED)
+
+    def test_vinculado_mas_com_stop(self):
+        profile = criar_profile('ana', 'ana@exemplo.com', telegram_username='ana_tg')
+        TelegramUser.objects.create(chat_id=401, username='ana_tg', profile=profile,
+                                    is_active=False)
+
+        self.assertEqual(profile_telegram_status(profile).state, ProfileTelegramState.PAUSED)
+
+    def test_conversa_do_arroba_e_de_outra_conta(self):
+        dona = criar_profile('bia', 'bia@exemplo.com', telegram_username='bia_tg')
+        TelegramUser.objects.create(chat_id=402, username='chat_tg', profile=dona)
+        outra = criar_profile('ana', 'ana@exemplo.com', telegram_username='chat_tg')
+
+        self.assertEqual(profile_telegram_status(outra).state, ProfileTelegramState.TAKEN)
+
+
+class ProfileSendAlertTests(TestCase):
+    """Profile.send_alert usa a conversa vinculada, não mais o app do WhatsApp"""
+
+    def setUp(self):
+        patcher = patch('telegram_bot.services.send_telegram_message', return_value=(True, 200))
+        self.enviar = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.profile = criar_profile('ana', 'ana@exemplo.com', telegram_username='ana_tg')
+        self.doenca = Mock(name_disease='Ferrugem')
+
+    def test_envia_para_a_conversa_vinculada(self):
+        TelegramUser.objects.create(chat_id=420, username='ana_tg', profile=self.profile)
+
+        self.assertTrue(Profile.objects.get(pk=self.profile.pk).send_alert(self.doenca))
+        self.enviar.assert_called_once_with(420, 'Alerta de doença: Ferrugem')
+
+    def test_nao_envia_a_quem_pausou_com_stop(self):
+        TelegramUser.objects.create(chat_id=421, username='ana_tg', profile=self.profile,
+                                    is_active=False)
+
+        self.assertFalse(Profile.objects.get(pk=self.profile.pk).send_alert(self.doenca))
+        self.enviar.assert_not_called()
+
+    def test_nao_envia_a_quem_nao_vinculou(self):
+        self.assertFalse(self.profile.send_alert(self.doenca))
+        self.enviar.assert_not_called()
+
+
+@override_settings(TELEGRAM_BOT_USERNAME='labfito_teste_bot')
+class DadosPessoaisTelegramTests(TestCase):
+    """A tela orienta o usuário assim que ele informa o @ do Telegram"""
+
+    def setUp(self):
+        patcher = patch('telegram_bot.signals.send_telegram_message', return_value=(True, 200))
+        self.enviar = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.profile = criar_profile('ana', 'ana@exemplo.com', nome='Ana')
+        self.client.force_login(self.profile.user)
+
+    def salvar(self, telegram_username, follow=True):
+        dados = {
+            'username': 'ana', 'email': 'ana@exemplo.com', 'name': 'Ana',
+            'institution': 'IFRS', 'role': 'Pesquisadora',
+            'cpf': '12345678901', 'rg': '1234567890',
+            'telegram_username': telegram_username,
+        }
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(reverse('dashboard:profile'), dados, follow=follow)
+
+    def test_tela_traz_o_passo_a_passo_para_quem_digitar_o_arroba(self):
+        resposta = self.client.get(reverse('dashboard:profile'))
+
+        self.assertContains(resposta, 'id="telegram-instructions"')
+        self.assertContains(resposta, '@labfito_teste_bot')
+        self.assertContains(resposta, 'accounts/js/telegram_profile.js')
+
+    def test_salvar_arroba_sem_start_volta_para_a_tela_com_o_proximo_passo(self):
+        resposta = self.salvar('@Ana_TG')
+
+        self.assertRedirects(resposta, reverse('dashboard:profile'))
+        self.assertContains(resposta, 'Falta um passo')
+        self.assertContains(resposta, 'https://t.me/labfito_teste_bot')
+        self.assertContains(resposta, '@ana_tg')
+
+    def test_salvar_arroba_de_quem_ja_deu_start_confirma_o_vinculo(self):
+        TelegramUser.objects.create(chat_id=410, username='ana_tg')
+
+        # O vínculo sai no on_commit do signal. Aqui o TestCase só o executa no
+        # fim do bloco, então a tela é aberta depois; em produção (autocommit)
+        # ele roda dentro do próprio save().
+        resposta = self.salvar('ana_tg', follow=False)
+        self.assertRedirects(resposta, reverse('dashboard:profile'), fetch_redirect_response=False)
+        self.assertEqual(TelegramUser.objects.get(chat_id=410).profile, self.profile)
+
+        self.assertContains(self.client.get(reverse('dashboard:profile')), 'Telegram vinculado')
+
+    def test_salvar_sem_mexer_no_arroba_segue_para_o_painel(self):
+        resposta = self.salvar('')
+
+        self.assertRedirects(resposta, reverse('dashboard:view_dashboard'))
+
+
 class BackfillTelegramUsernameTests(TestCase):
     """Testa a migração de dados que herda o @ dos vínculos feitos por e-mail.
 
@@ -1114,6 +1291,32 @@ class BroadcastAlertTests(TestCase):
         self.vinculado.refresh_from_db()
         self.assertEqual((enviados, total), (0, 1))
         self.assertFalse(self.vinculado.is_active)
+
+    @patch('telegram_bot.services.requests.post')
+    def test_markdown_recusado_reenvia_como_texto_simples(self, post):
+        post.side_effect = [
+            Mock(status_code=400, text="Bad Request: can't parse entities: Can't find end of the entity"),
+            Mock(status_code=200),
+        ]
+
+        enviados, total = broadcast_alert("alerta com _ sem par")
+
+        self.assertEqual((enviados, total), (1, 1))
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[0][1]['json']['parse_mode'], 'Markdown')
+        self.assertNotIn('parse_mode', post.call_args_list[1][1]['json'])
+        self.assertEqual(post.call_args_list[1][1]['json']['text'], "alerta com _ sem par")
+
+    @patch('telegram_bot.services.requests.post')
+    def test_outro_erro_400_nao_reenvia(self, post):
+        post.return_value = Mock(status_code=400, text='Bad Request: chat not found')
+
+        enviados, total = broadcast_alert("alerta")
+
+        self.assertEqual((enviados, total), (0, 1))
+        self.assertEqual(post.call_count, 1)
+        self.vinculado.refresh_from_db()
+        self.assertTrue(self.vinculado.is_active)
 
     @patch('telegram_bot.services.requests.post')
     def test_sem_ninguem_vinculado_nao_envia(self, post):
@@ -1772,3 +1975,90 @@ class HandleAjudaTests(TestCase):
         texto = update.message.reply_text.textos[0]
         self.assertIn('Olá, Ana!', texto)
         self.assertNotIn('Não entendi', texto)
+
+
+class HandleStopTests(TestCase):
+    """/stop pausa os alertas de quem está vinculado e orienta quem não está"""
+
+    def setUp(self):
+        from telegram_bot.handlers import TelegramBot
+
+        self.bot = TelegramBot.__new__(TelegramBot)
+        self.context = Mock()
+
+    def stop(self, chat_id):
+        update = update_de_texto(chat_id, '/stop')
+        async_to_sync(self.bot._handle_stop)(update, self.context)
+        return update.message.reply_text.textos[0]
+
+    def test_vinculado_para_de_receber_e_mantem_o_vinculo(self):
+        chat = chat_vinculado(950, criar_profile_do_grupo('ana', 'common_users'))
+
+        texto = self.stop(950)
+
+        chat.refresh_from_db()
+        self.assertIn('Alertas desativados', texto)
+        self.assertFalse(chat.is_active)
+        self.assertTrue(chat.is_linked)
+
+    def test_chat_sem_vinculo_nao_ouve_que_continua_vinculado(self):
+        # Mandou /start com um @ que nenhum perfil declarou: existe, mas sem conta
+        chat = TelegramUser.objects.create(chat_id=951, username='alguem')
+
+        texto = self.stop(951)
+
+        chat.refresh_from_db()
+        self.assertIn('não está vinculada', texto)
+        self.assertNotIn('continua vinculada', texto)
+        self.assertIn(site_url('dashboard:profile'), texto)
+        self.assertTrue(chat.is_active)
+
+    def test_chat_desconhecido_recebe_a_mesma_orientacao(self):
+        texto = self.stop(952)
+
+        self.assertIn('não está vinculada', texto)
+        self.assertFalse(TelegramUser.objects.filter(chat_id=952).exists())
+
+
+class BotFalhaTests(TestCase):
+    """Se o bot para de ouvir, `failed` é marcado para o manage_bot.py encerrar o processo"""
+
+    def setUp(self):
+        import threading
+
+        from telegram_bot.handlers import TelegramBot
+
+        self.bot = TelegramBot.__new__(TelegramBot)
+        self.bot.failed = threading.Event()
+
+    def application(self, initialize=None, running=False):
+        async def ok():
+            pass
+
+        async def falha():
+            raise initialize
+
+        app = Mock()
+        app.initialize = falha if initialize else ok
+        app.start = ok
+        app.updater.start_polling = ok
+        app.updater.running = running
+        return app
+
+    def test_falha_ao_iniciar_sobe_a_excecao(self):
+        self.bot.application = self.application(initialize=ConnectionError('sem rede'))
+
+        with self.assertRaises(ConnectionError):
+            async_to_sync(self.bot._start_polling)()
+
+    def test_polling_parado_e_falha(self):
+        self.bot.application = self.application(running=False)
+
+        with self.assertRaises(RuntimeError):
+            async_to_sync(self.bot._start_polling)()
+
+    @patch('telegram.ext.Application.builder', side_effect=RuntimeError('token recusado'))
+    def test_thread_do_bot_marca_failed_ao_morrer(self, builder):
+        self.bot._start_bot()
+
+        self.assertTrue(self.bot.failed.wait(5))

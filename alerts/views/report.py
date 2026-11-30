@@ -11,7 +11,11 @@ logger = logging.getLogger('django')
 
 @method_decorator(csrf_exempt, name="dispatch")
 class ReportView(View):
-    """Processa relatórios das estações e dispara alertas - VERSÃO CORRIGIDA"""
+    """Recebe o relatório de uma estação, grava as leituras e processa os modelos matemáticos.
+
+    O processamento (acumulado, disparo e envio dos alertas) fica em
+    Report.processar_relatorio_imediato; ver Docs/alertas-automaticos.md.
+    """
     
     def post(self, request):
         try:
@@ -21,9 +25,12 @@ class ReportView(View):
             estacao = self._obter_estacao(dados.get("chipid"))
             relatorio = self._criar_relatorio(estacao, dados)
             self._processar_leituras(dados.get("readings", []), relatorio)
-            
-            self._processar_modelos_matematicos(relatorio)
-            
+
+            # Único ponto de processamento do relatório, depois de todas as
+            # leituras gravadas. Antes um signal de Reading processava de novo
+            # numa thread, e o acumulado dos modelos era somado duas vezes.
+            relatorio.processar_relatorio_imediato()
+
             return JsonResponse({"status": "sucesso", "relatorio_id": relatorio.id}, status=200)
 
         except Exception as e:
@@ -107,138 +114,6 @@ class ReportView(View):
                 
         return sensores_processados
 
-    def _processar_modelos_matematicos(self, relatorio):
-        """Processa modelos matemáticos para o relatório - VERSÃO CORRIGIDA"""
-        try:
-            from alerts.models import MathModel
-
-            logger.info(f"🔍 Processando modelos matemáticos para relatório {relatorio.id}")
-
-            math_models = MathModel.objects.filter(
-                stations=relatorio.station,
-                is_active=True
-            )
-
-            logger.info(f"🔍 Encontrados {math_models.count()} modelos ativos")
-
-            alerta_disparado = False
-
-            for math_model in math_models:
-                logger.info(f"🔍 Verificando modelo: {math_model.name}")
-
-                requisitos_atendidos = self._verificar_requisitos(math_model, relatorio)
-                logger.info(f"🔍 Requisitos atendidos para {math_model.name}: {requisitos_atendidos}")
-
-                if requisitos_atendidos:
-                    logger.info(f"✅✅✅ PROCESSANDO MODELO {math_model.name}")
-
-                    resultado = math_model.process_accumulation(relatorio.station, relatorio)
-
-                    if resultado and resultado.is_alert_triggered:
-                        logger.info(f"🚨🚨🚨 ALERTA DISPARADO por {math_model.name}!")
-                        self._disparar_alertas(math_model, relatorio.station, resultado)
-                        alerta_disparado = True
-                    else:
-                        logger.info(f"ℹ️ Modelo {math_model.name} processado sem alerta")
-                else:
-                    logger.info(f"❌ Modelo {math_model.name} não atende aos requisitos")
-
-            # Atualizar risk_alert do relatório se algum alerta foi disparado
-            if alerta_disparado and not relatorio.risk_alert:
-                relatorio.risk_alert = True
-                relatorio.save(update_fields=['risk_alert'])
-                logger.info(f"✅ Risk alert atualizado para relatório {relatorio.id}")
-
-        except Exception as e:
-            logger.error(f"❌ Erro ao processar modelos matemáticos: {e}")
-
-    def _verificar_requisitos(self, math_model, relatorio):
-        """Verifica se o relatório atende aos requisitos do modelo"""
-        try:
-            if not math_model.requirements.exists():
-                return True
-            
-            for requirement in math_model.requirements.all():
-                if not requirement.is_active:
-                    continue
-                    
-                atendido = requirement.validate_for_report(relatorio)
-                logger.info(f"🔍 Requisito {requirement.name}: {atendido}")
-                
-                if not atendido:
-                    return False
-            
-            return True
-            
-        except Exception as e:
-            logger.error(f"❌ Erro ao verificar requisitos: {e}")
-            return False
-
-    def _disparar_alertas(self, modelo_matematico, estacao, resultado):
-        """Dispara alertas quando um modelo detecta risco"""
-        try:
-            logger.info(f"📤 Disparando alertas para {modelo_matematico.name}")
-            
-            self._disparar_alertas_whatsapp(modelo_matematico, estacao, resultado)
-            
-            self._disparar_alertas_telegram(modelo_matematico, estacao, resultado)
-            
-        except Exception as e:
-            logger.error(f"❌ Erro ao disparar alertas: {e}")
-
-    def _disparar_alertas_whatsapp(self, modelo_matematico, estacao, resultado):
-        """Dispara alertas via WhatsApp"""
-        try:
-            from accounts.models import Profile
-            from whatsapp_messages.services import enviar_alerta_whatsapp
-            
-            perfis = Profile.objects.filter(
-                alerts_for_diseases=modelo_matematico.disease,
-                whatsapp_opt_in=True,
-                whatsapp_verified=True
-            )
-            
-            for perfil in perfis:
-                try:
-                    mensagem = (
-                        f"🚨 ALERTA: {modelo_matematico.disease.name_disease}\n"
-                        f"📍 Estação: {estacao.alias or estacao.station_id}\n"
-                        f"📊 Nível de Risco: {resultado.accumulated_value:.2f}\n"
-                        f"⏰ Horário: {datetime.now().strftime('%d/%m/%Y %H:%M')}"
-                    )
-                    enviar_alerta_whatsapp(perfil.phone, mensagem)
-                    logger.info(f"✅ Alerta WhatsApp enviado para {perfil.phone}")
-                    
-                except Exception as e:
-                    logger.error(f"❌ Erro ao enviar alerta WhatsApp para {perfil.phone}: {e}")
-                    
-        except Exception as e:
-            logger.error(f"❌ Erro geral nos alertas WhatsApp: {e}")
-
-    def _disparar_alertas_telegram(self, modelo_matematico, estacao, resultado):
-        """Dispara alertas via Telegram"""
-        try:
-            from telegram_bot.handlers import bot_instance
-            
-            if not bot_instance:
-                logger.warning("⚠️ Bot do Telegram não disponível")
-                return
-            
-            alerta_telegram = (
-                f"⚠️ *ALERTA: {modelo_matematico.disease.name_disease.upper()}*\n"
-                f"🏢 *Estação:* {estacao.alias or estacao.station_id}\n"
-                f"🔢 *Nível de risco:* {resultado.accumulated_value:.2f}\n"
-                f"📈 *Limite:* {modelo_matematico.alert_threshold}\n"
-                f"⏰ *Horário:* {datetime.now().strftime('%d/%m/%Y %H:%M')}"
-            )
-
-            if hasattr(bot_instance, 'enviar_alerta_para_todos_sincrono'):
-                bot_instance.enviar_alerta_para_todos_sincrono(alerta_telegram)
-            else:
-                logger.warning("⚠️ Método de envio síncrono não disponível")
-                
-        except Exception as e:
-            logger.error(f"❌ Erro nos alertas Telegram: {e}")
 
 class LastReport(View):
     """Obtém o último relatório de uma estação"""

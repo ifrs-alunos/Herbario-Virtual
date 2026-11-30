@@ -22,6 +22,10 @@ class TelegramBot:
             cls._instance.started = False
             # chat_id -> media_group_id da última recusa. Ver _album_ja_respondido.
             cls._instance._ultimo_album_recusado = {}
+            # Sinaliza que a thread do bot morreu. O manage_bot.py encerra o
+            # processo com erro e o Docker o reinicia — sem isto, o processo
+            # ficava vivo sem ouvir ninguém e o restart do compose nunca agia.
+            cls._instance.failed = threading.Event()
         return cls._instance
     
     def __init__(self):
@@ -79,27 +83,34 @@ class TelegramBot:
                 print(f"🔴 ERRO CRÍTICO NO BOT: {e}")
                 import traceback
                 traceback.print_exc()
-        
+            finally:
+                # _start_polling só retorna por erro: chegar aqui é sempre falha
+                self.failed.set()
+
         thread = threading.Thread(target=run_bot, daemon=True, name="TelegramBot")
         thread.start()
         print("✅ BOT INICIADO EM THREAD")
     
     async def _start_polling(self):
-        """Inicia o polling"""
-        try:
-            print("🔄 INICIANDO POLLING...")
-            await self.application.initialize()
-            await self.application.start()
-            await self.application.updater.start_polling()
-            
-            print("✅ BOT RODANDO E OUVINDO MENSAGENS!")
-            print("🤖 Pronto para receber comandos...")
-            
-            while True:
-                await asyncio.sleep(1)
-                
-        except Exception as e:
-            print(f"🔴 ERRO NO POLLING: {e}")
+        """Inicia o polling e só retorna se ele parar — sempre com exceção.
+
+        Falha de rede ao iniciar ou token recusado sobem daqui para run_bot, que
+        marca self.failed. Erros temporários durante o polling o próprio
+        python-telegram-bot trata e tenta de novo; se mesmo assim o updater
+        parar, isso também é falha.
+        """
+        print("🔄 INICIANDO POLLING...")
+        await self.application.initialize()
+        await self.application.start()
+        await self.application.updater.start_polling()
+
+        print("✅ BOT RODANDO E OUVINDO MENSAGENS!")
+        print("🤖 Pronto para receber comandos...")
+
+        while self.application.updater.running:
+            await asyncio.sleep(1)
+
+        raise RuntimeError("O polling do Telegram parou")
     
     async def _handle_any_message(self, update, context):
         """Tudo que nenhum outro handler tratou: comando desconhecido, figurinha,
@@ -472,17 +483,28 @@ class TelegramBot:
 
             from telegram_bot import messages
             from telegram_bot.models import TelegramUser
+            from telegram_bot.services import get_link_state, site_url
 
             chat_id = update.effective_chat.id
-            success = await sync_to_async(TelegramUser.unsubscribe)(chat_id)
 
-            if success:
+            # Sem vínculo não há alerta a parar — e ALERTAS_DESATIVADOS diria
+            # "sua conta continua vinculada" a quem nunca vinculou.
+            if await sync_to_async(get_link_state)(chat_id) != 'linked':
+                print(f"⚠️ /stop DE CHAT NÃO VINCULADO: {chat_id}")
                 await update.message.reply_text(
-                    messages.ALERTAS_DESATIVADOS, parse_mode="Markdown"
+                    messages.NAO_CADASTRADO.format(
+                        profile_url=site_url('dashboard:profile'),
+                        create_url=site_url('dashboard:create'),
+                    ),
+                    parse_mode="Markdown"
                 )
-                print(f"✅ ALERTAS DESATIVADOS: {chat_id}")
-            else:
-                await update.message.reply_text(messages.NAO_CADASTRADO)
+                return
+
+            await sync_to_async(TelegramUser.unsubscribe)(chat_id)
+            await update.message.reply_text(
+                messages.ALERTAS_DESATIVADOS, parse_mode="Markdown"
+            )
+            print(f"✅ ALERTAS DESATIVADOS: {chat_id}")
 
         except Exception as e:
             print(f"🔴 ERRO NO /stop: {e}")

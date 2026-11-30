@@ -370,3 +370,101 @@ class ContribuitionProfileColumnTests(TestCase):
         Contribuition.objects.create(profile=perfil)
 
         self.assertEqual(Contribuition.objects.filter(profile=perfil).count(), 1)
+
+
+class DesativaWhatsappMigrationTests(TestCase):
+    """Migração 0010: o WhatsApp é desligado sem apagar nada do banco"""
+
+    def _sql(self):
+        import importlib
+
+        return importlib.import_module('accounts.migrations.0010_desativa_whatsapp').SQL
+
+    def _tabelas(self):
+        return set(connection.introspection.table_names())
+
+    def _defaults_do_perfil(self):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT column_name, column_default FROM information_schema.columns "
+                "WHERE table_name = 'accounts_profile' AND column_name LIKE 'whatsapp%%'"
+            )
+            return dict(cursor.fetchall())
+
+    def _contar(self, tabela):
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT count(*) FROM "{}"'.format(tabela))
+            return cursor.fetchone()[0]
+
+    def test_banco_novo_mantem_as_colunas_com_default(self):
+        self.assertEqual(self._defaults_do_perfil(), {
+            'whatsapp_enabled': 'false', 'whatsapp_verified': 'false', 'whatsapp_opt_in': 'false',
+        })
+        # Sem o default, o INSERT do perfil falharia: o modelo não manda mais as colunas
+        self.assertTrue(User.objects.create_user(username='sem_whatsapp').profile.pk)
+
+    def test_preserva_dados_e_aplica_o_on_delete_no_banco(self):
+        """Reproduz produção: tabelas com dados e chaves sem regra de exclusão"""
+
+        ana = User.objects.create_user(username='ana_wa')
+        bia = User.objects.create_user(username='bia_wa')
+
+        with connection.cursor() as cursor:
+            # O TestCase roda tudo numa transação só, e o PostgreSQL não aceita
+            # ALTER TABLE com checagens adiadas pendentes (dos usuários criados
+            # acima). Na migração de verdade isso não acontece.
+            cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
+            # Produção: colunas sem default no banco
+            for coluna in ('whatsapp_enabled', 'whatsapp_verified', 'whatsapp_opt_in'):
+                cursor.execute('ALTER TABLE accounts_profile ALTER COLUMN "{}" DROP DEFAULT'.format(coluna))
+            cursor.execute(
+                'CREATE TABLE "whatsapp_messages_message" ('
+                ' id serial PRIMARY KEY,'
+                ' receiver_id integer NOT NULL REFERENCES auth_user (id) DEFERRABLE INITIALLY DEFERRED,'
+                ' sender_id integer NULL REFERENCES accounts_profile (id) DEFERRABLE INITIALLY DEFERRED);'
+            )
+            cursor.execute(
+                'CREATE TABLE "whatsapp_messages_messageconfirmation" ('
+                ' id serial PRIMARY KEY,'
+                ' profile_id integer NOT NULL REFERENCES accounts_profile (id) DEFERRABLE INITIALLY DEFERRED);'
+            )
+            # Opcional no banco, mas CASCADE no modelo: a regra segue o modelo
+            cursor.execute(
+                'CREATE TABLE "whatsapp_messages_telegramsubscription" ('
+                ' id serial PRIMARY KEY,'
+                ' user_id integer NULL REFERENCES auth_user (id) DEFERRABLE INITIALLY DEFERRED);'
+            )
+            cursor.execute('INSERT INTO whatsapp_messages_telegramsubscription (user_id) VALUES (%s)', [ana.pk])
+            cursor.execute(
+                'INSERT INTO whatsapp_messages_message (receiver_id, sender_id) VALUES (%s, %s)',
+                [ana.pk, bia.profile.pk],
+            )
+            cursor.execute(
+                'INSERT INTO whatsapp_messages_messageconfirmation (profile_id) VALUES (%s)',
+                [ana.profile.pk],
+            )
+
+            cursor.execute(self._sql())
+            # Rodar de novo não pode falhar nem mudar nada
+            cursor.execute(self._sql())
+
+        # Nada foi apagado
+        self.assertIn('whatsapp_messages_message', self._tabelas())
+        self.assertEqual(self._contar('whatsapp_messages_message'), 1)
+        self.assertEqual(self._contar('whatsapp_messages_messageconfirmation'), 1)
+        self.assertEqual(self._contar('whatsapp_messages_telegramsubscription'), 1)
+        self.assertEqual(set(self._defaults_do_perfil().values()), {'false'})
+
+        # Coluna opcional: apagar quem enviou só esvazia a referência
+        bia.delete()
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT sender_id FROM whatsapp_messages_message')
+            self.assertIsNone(cursor.fetchone()[0])
+
+        # Coluna obrigatória: apagar o usuário leva junto o que é dele
+        ana.delete()
+        self.assertEqual(self._contar('whatsapp_messages_message'), 0)
+        self.assertEqual(self._contar('whatsapp_messages_messageconfirmation'), 0)
+        self.assertEqual(self._contar('whatsapp_messages_telegramsubscription'), 0)
+
+        self.assertTrue(User.objects.create_user(username='depois_do_whatsapp').profile.pk)

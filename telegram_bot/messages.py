@@ -131,8 +131,16 @@ ALERTAS_DESATIVADOS = (
     "Sua conta continua vinculada — envie /start para voltar a receber."
 )
 
-# /stop de quem nunca se cadastrou.
-NAO_CADASTRADO = "❌ Você não estava cadastrado."
+# /stop de uma conversa que não está vinculada a nenhuma conta: não há alerta a parar.
+NAO_CADASTRADO = (
+    "ℹ️ Esta conversa não está vinculada a nenhuma conta do Labfito, então "
+    "não recebe alertas — não há nada a desativar.\n\n"
+    "Para receber os alertas, informe seu usuário do Telegram em *Dados "
+    "Pessoais*, no seu perfil:\n"
+    "{profile_url}\n\n"
+    "Ainda não tem conta? Crie a sua em:\n"
+    "{create_url}"
+)
 
 
 # --- Envio de imagens -------------------------------------------------------

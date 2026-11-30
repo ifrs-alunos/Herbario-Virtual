@@ -1,7 +1,5 @@
 from django.db import models
 
-from whatsapp_messages.functions import send_telegram_message
-
 
 class UserAlert(models.Model):
     profile = models.ForeignKey(
@@ -19,5 +17,4 @@ class UserAlert(models.Model):
         verbose_name_plural = "Alertas"
 
     def send_alert(self):
-        send_telegram_message(self.profile.messageconfirmation.telegram_chat_id,
-                              "Alerta de doença: " + self.disease.name_disease)
+        return self.profile.send_alert(self.disease)

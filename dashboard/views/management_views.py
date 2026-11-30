@@ -159,17 +159,29 @@ class TelegramSubscriptionView(LoginRequiredMixin, TemplateView):
         return context
 
 class ManualAlertView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView):
+    """Alerta manual: o administrador escreve a mensagem e escolhe a estação.
+
+    Segue a mesma regra de destinatários do alerta automático (alerts/recipients.py):
+    recebe quem tem ponto de interesse no raio da estação escolhida. Com "Todas as
+    estações", recebe quem tem ponto de interesse no raio de qualquer estação, e o
+    histórico fica sem estação. Ver Docs/alertas-automaticos.md.
+    """
+
     template_name = 'dashboard/manual_alert.html'
     permission_required = 'alerts.add_alerthistory'
-    
+
+    # Valor do <option> "Todas as estações" no formulário
+    ALL_STATIONS = 'all'
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['link'] = 'manual_alert'
         from alerts.models import MathModel, Station
         context['math_models'] = MathModel.objects.filter(is_active=True)
         context['stations'] = Station.objects.all()
+        context['all_stations'] = self.ALL_STATIONS
         return context
-    
+
     def post(self, request, *args, **kwargs):
         math_model_id = request.POST.get('math_model')
         station_id = request.POST.get('station')
@@ -177,19 +189,28 @@ class ManualAlertView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView)
         value = request.POST.get('value', 0)
         temperature = request.POST.get('temperature', '')
         humidity = request.POST.get('humidity', '')
-        
+
         try:
             from alerts.models import MathModel, Station, AlertHistory
+            from alerts.recipients import telegram_users_near
             from django.utils import timezone
-            
+
             math_model = MathModel.objects.get(id=math_model_id)
-            station = Station.objects.get(id=station_id)
-            
+
+            if station_id == self.ALL_STATIONS:
+                station = None
+                stations = list(Station.objects.all())
+                station_name = "todas as estações"
+            else:
+                station = Station.objects.get(id=station_id)
+                stations = [station]
+                station_name = station.alias
+
             disease_name = math_model.disease.name_disease if math_model.disease else "Doença"
-            
+
             format_data = {
                 'value': float(value),
-                'station': station.alias,
+                'station': station_name,
                 'disease': disease_name,
                 'temp': temperature if temperature else 'N/A',
                 't': temperature if temperature else 'N/A',
@@ -198,7 +219,7 @@ class ManualAlertView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView)
                 'rain': '0',
                 'model': math_model.name
             }
-            
+
             try:
                 formatted_message = message.format(**format_data)
             except KeyError as e:
@@ -207,24 +228,31 @@ class ManualAlertView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView)
             except Exception as e:
                 formatted_message = message
                 print(f"Erro na formatação: {e}")
-            
-            alert = AlertHistory.objects.create(
+
+            usuarios = telegram_users_near(stations)
+            enviados, total = self.send_telegram_alert_directly(formatted_message, usuarios)
+
+            # "Alerta manual" no início de details identifica os manuais anteriores
+            # ao campo origin (migração alerts.0004)
+            AlertHistory.objects.create(
                 math_model=math_model,
                 station=station,
+                origin=AlertHistory.Origin.MANUAL,
                 alert_time=timezone.now(),
                 alert_value=float(value),
                 alert_message=formatted_message,
-                details=f"Alerta manual - Valor: {value} | Temp: {temperature}°C | Umidade: {humidity}%",
+                details=(
+                    f"Alerta manual - Valor: {value} | Temp: {temperature}°C | Umidade: {humidity}% "
+                    f"| Estação: {station_name} | Enviado a {enviados} de {total} usuário(s)"
+                ),
                 calculated_value=float(value)
             )
-            
-            enviados, total = self.send_telegram_alert_directly(formatted_message)
 
             if total == 0:
                 messages.warning(
                     request,
-                    "Alerta registrado, mas nenhum usuário tem conta vinculada ao Telegram — "
-                    "ninguém foi notificado."
+                    "Alerta registrado, mas nenhum usuário vinculado ao Telegram tem ponto de interesse "
+                    "no raio da estação escolhida — ninguém foi notificado."
                 )
             elif enviados:
                 messages.success(request, f"Alerta manual enviado para {enviados} de {total} usuários!")
@@ -236,12 +264,12 @@ class ManualAlertView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView)
 
         return redirect('dashboard:manual_alert')
 
-    def send_telegram_alert_directly(self, message):
-        """Envia o alerta manual. Retorna (enviados, total)."""
+    def send_telegram_alert_directly(self, message, users):
+        """Envia o alerta manual a `users`. Retorna (enviados, total)."""
         try:
             from telegram_bot.services import broadcast_alert
 
-            return broadcast_alert(message)
+            return broadcast_alert(message, users)
 
         except Exception as e:
             print(f"Erro geral no envio Telegram: {e}")

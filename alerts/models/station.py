@@ -2,6 +2,7 @@ from django.utils.text import slugify
 from typing import Dict
 
 from .base import BaseModel
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 
@@ -27,6 +28,34 @@ class Station(BaseModel):
         related_name="stations",
         verbose_name="Região",
     )
+
+    # Intervalo, em minutos, com que a estação envia os relatórios. Equilibra o
+    # acumulado dos modelos entre estações de frequências diferentes: cada
+    # relatório soma `valor × intervalo / 60` (ver accumulation_weight e
+    # MathModel.process_accumulation). Vazio: cada relatório soma o valor
+    # inteiro, como antes de o campo existir.
+    report_interval_minutes = models.PositiveIntegerField(
+        "Intervalo de envio (minutos)",
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(1440)],
+        help_text=(
+            "De quanto em quanto tempo a estação envia os dados. Usado para que o acumulado dos modelos "
+            "seja por hora, qualquer que seja a frequência de envio. Em branco, cada envio soma o valor inteiro."
+        ),
+    )
+
+    @property
+    def accumulation_weight(self) -> float:
+        """Peso de um relatório desta estação no acumulado dos modelos.
+
+        `intervalo / 60`: um relatório de uma estação que envia a cada 30 min vale
+        meia hora (0,5); a cada 60 min, uma hora (1); a cada 10 min, 1/6. Sem
+        intervalo cadastrado, 1.
+        """
+        if not self.report_interval_minutes:
+            return 1.0
+        return self.report_interval_minutes / 60
 
     @property
     def lat_lon(self):

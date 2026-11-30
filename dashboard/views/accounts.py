@@ -16,6 +16,7 @@ from django.contrib import messages
 from ..forms.term_form import TermForm
 from accounts.models import Contribuition
 from ..forms import UserForm, SolicitationStatusUpdateForm
+from telegram_bot.services import ProfileTelegramState, profile_telegram_status
 
 class ProfileView(LoginRequiredMixin, TemplateView):
 	template_name = "accounts/profile.html"
@@ -25,23 +26,68 @@ class ProfileView(LoginRequiredMixin, TemplateView):
 		profile, created = Profile.objects.get_or_create(user=self.request.user)
 		context['form'] = UserUpdateForm(instance=self.request.user)
 		context['profile_form'] = ProfileForm(instance=profile)
+		context['telegram_status'] = profile_telegram_status(profile)
 		context['link'] = 'profile'
 		return context
 
 	def post(self, request, *args, **kwargs):
 		profile, created = Profile.objects.get_or_create(user=request.user)
+		telegram_anterior = profile.telegram_username
 		form = UserUpdateForm(request.POST, instance=request.user)
 		profile_form = ProfileForm(request.POST, instance=profile)
 
 		if form.is_valid() and profile_form.is_valid():
 			form.save()
-			profile_form.save()
+			profile = profile_form.save()
+
+			# Quem acabou de informar (ou trocar) o @ volta para esta tela, que
+			# mostra o que falta para os alertas chegarem. O painel inicial não
+			# exibe mensagens, então lá a orientação se perderia.
+			if profile.telegram_username and profile.telegram_username != telegram_anterior:
+				self._avisar_telegram(request, profile_telegram_status(profile))
+				return redirect("dashboard:profile")
+
 			return redirect("dashboard:view_dashboard")
 
 		context = self.get_context_data()
 		context['form'] = form
 		context['profile_form'] = profile_form
 		return self.render_to_response(context)
+
+	@staticmethod
+	def _avisar_telegram(request, status):
+		"""Mensagem do topo da tela logo depois de salvar um @ novo.
+
+		O passo a passo detalhado fica no quadro abaixo do campo; aqui vai só o
+		resumo do que aconteceu e do que fazer agora.
+		"""
+
+		if status.state == ProfileTelegramState.LINKED:
+			messages.success(
+				request,
+				"Dados salvos. Sua conta do Telegram foi vinculada: os alertas já "
+				"chegam pelo bot @%s." % status.bot_username,
+			)
+		elif status.state == ProfileTelegramState.PAUSED:
+			messages.warning(
+				request,
+				"Dados salvos. Seu Telegram está vinculado, mas os alertas estão "
+				"pausados. Envie /start ao bot @%s para voltar a recebê-los." % status.bot_username,
+			)
+		elif status.state == ProfileTelegramState.TAKEN:
+			messages.warning(
+				request,
+				"Dados salvos, mas a conversa do Telegram @%s já está vinculada a "
+				"outra conta do Labfito. Peça a um administrador para desfazer o "
+				"vínculo." % status.username,
+			)
+		else:
+			messages.info(
+				request,
+				"Dados salvos. Falta um passo para receber os alertas: abra o bot "
+				"@%s no Telegram e envie /start. Veja as instruções abaixo do campo "
+				"Usuário do Telegram." % status.bot_username,
+			)
 
 
 class InfoView(TemplateView):

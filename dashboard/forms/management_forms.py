@@ -4,13 +4,14 @@ from alerts.models import Station, Constant, Requirement
 class StationForm(forms.ModelForm):
     class Meta:
         model = Station
-        fields = ['station_id', 'alias', 'lat_coordinate', 'lon_coordinate', 'region', 'description']
+        fields = ['station_id', 'alias', 'lat_coordinate', 'lon_coordinate', 'region', 'report_interval_minutes', 'description']
         widgets = {
             'station_id': forms.TextInput(attrs={'class': 'form-control'}),
             'alias': forms.TextInput(attrs={'class': 'form-control'}),
             'lat_coordinate': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.000001'}),
             'lon_coordinate': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.000001'}),
             'region': forms.Select(attrs={'class': 'form-control'}),
+            'report_interval_minutes': forms.NumberInput(attrs={'class': 'form-control', 'min': 1, 'max': 1440}),
             'description': forms.Textarea(attrs={'class': 'form-control', 'rows': 3}),
         }
         labels = {

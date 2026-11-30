@@ -229,7 +229,7 @@ class ReportAdmin(admin.ModelAdmin):
 
 @admin.register(Station)
 class StationAdmin(admin.ModelAdmin):
-    list_display = ('alias', 'station_id', 'region', 'lat_coordinate', 'lon_coordinate')
+    list_display = ('alias', 'station_id', 'region', 'report_interval_minutes', 'lat_coordinate', 'lon_coordinate')
     list_filter = ('alias', 'region')
     search_fields = ('alias', 'station_id', 'description')
 
@@ -343,8 +343,8 @@ class MathModelResultAdmin(admin.ModelAdmin):
 
 @admin.register(AlertHistory)
 class AlertHistoryAdmin(admin.ModelAdmin):
-    list_display = ('math_model', 'station', 'timestamp')
-    list_filter = ('math_model', 'station')
+    list_display = ('math_model', 'station', 'origin', 'timestamp')
+    list_filter = ('origin', 'math_model', 'station')
 
 @admin.register(UserAlert)
 class UserAlertAdmin(admin.ModelAdmin):

@@ -24,6 +24,63 @@
             <div class="mb-2">{{profile_form.rg|as_crispy_field }}</div>
             <div class="mb-2">{{profile_form.telegram_username|as_crispy_field }}</div>
 
+            {% with tg=telegram_status %}
+            {# O quadro do servidor descreve o @ salvo; o "preview" aparece no lugar dele #}
+            {# enquanto o usuário digita um @ diferente. Ver accounts/js/telegram_profile.js. #}
+            <div id="telegram-instructions" class="mb-3"
+                 data-saved="{{ tg.username }}" data-state="{{ tg.state }}">
+
+                <div class="alert alert-info" data-tg-box="preview" hidden>
+                    <strong>Para começar a receber os alertas pelo Telegram:</strong>
+                    <ol class="mb-2 mt-2">
+                        <li>Clique em <strong>Enviar</strong>, no fim deste formulário, para salvar seus dados.</li>
+                        <li>No Telegram, entre com a conta <strong>@<span data-tg-typed></span></strong>
+                            e abra o bot <strong>@{{ tg.bot_username }}</strong>.</li>
+                        <li>Envie o comando <code>/start</code>. O bot confirma o vínculo na hora.</li>
+                    </ol>
+                    <small>Se você já tinha enviado <code>/start</code> ao bot com essa conta,
+                        não precisa fazer mais nada: o vínculo acontece assim que salvar.</small>
+                </div>
+
+                <div class="alert alert-secondary" data-tg-box="removing" hidden>
+                    Ao salvar com o campo em branco, você deixa de receber os alertas pelo Telegram.
+                </div>
+
+                {% if tg.state == 'pending' %}
+                <div class="alert alert-warning" data-tg-box="server">
+                    <strong>Falta um passo para receber os alertas:</strong>
+                    <ol class="mb-2 mt-2">
+                        <li>No Telegram, entre com a conta <strong>@{{ tg.username }}</strong>
+                            e abra o bot <strong>@{{ tg.bot_username }}</strong>.</li>
+                        <li>Envie o comando <code>/start</code>. O bot confirma o vínculo na hora.</li>
+                    </ol>
+                    <a href="{{ tg.bot_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-light">
+                        <i class="fab fa-telegram me-1"></i> Abrir o bot @{{ tg.bot_username }}
+                    </a>
+                </div>
+                {% elif tg.state == 'linked' %}
+                <div class="alert alert-success" data-tg-box="server">
+                    <i class="fab fa-telegram me-1"></i>
+                    Telegram vinculado. Você recebe os alertas na conversa com o bot
+                    <a href="{{ tg.bot_url }}" target="_blank" rel="noopener">@{{ tg.bot_username }}</a>.
+                    Para pausá-los, envie <code>/stop</code> ao bot.
+                </div>
+                {% elif tg.state == 'paused' %}
+                <div class="alert alert-warning" data-tg-box="server">
+                    <strong>Alertas pausados.</strong> Seu Telegram está vinculado, mas você enviou
+                    <code>/stop</code> ao bot. Para voltar a receber, envie <code>/start</code> ao bot
+                    <a href="{{ tg.bot_url }}" target="_blank" rel="noopener">@{{ tg.bot_username }}</a>.
+                </div>
+                {% elif tg.state == 'taken' %}
+                <div class="alert alert-danger" data-tg-box="server">
+                    A conversa do Telegram <strong>@{{ tg.username }}</strong> já está vinculada a outra
+                    conta do Labfito. Se essa conta do Telegram é sua, peça a um administrador para
+                    desfazer o vínculo antigo.
+                </div>
+                {% endif %}
+            </div>
+            {% endwith %}
+
         <!-- <div class="text-right"> -->
             <p class="font-weight-light mt-4">Campos marcados com * são obrigatórios</p>
             <button type="submit" class="btn btn-light">Enviar</button>
@@ -40,5 +97,6 @@
     <!-- Plugin Jquery -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery.mask/1.14.16/jquery.mask.min.js" integrity="sha512-pHVGpX7F/27yZ0ISY+VVjyULApbDlD0/X0rgGbTqCE7WFW5MezNTWG/dnhtbBuICzsd0WQPgpE4REBLv+UqChw==" crossorigin="anonymous"></script>
     <script src="{% static 'accounts/js/create.js' %}"></script>
+    <script src="{% static 'accounts/js/telegram_profile.js' %}"></script>
 
 {% endblock %}

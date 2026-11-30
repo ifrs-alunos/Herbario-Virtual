@@ -5,7 +5,7 @@
     <p class="text-muted">
         Imagens enviadas ao bot do Telegram para treinar o modelo, com a descrição de quem enviou.
         Para aprovar, escolha a planta, a doença e o estado: a imagem vai para
-        <code>media-ia/training/approved/</code> com o nome <code>data_chatid_planta_doenca_estado</code>.
+        <code>media-ia/training/approved/planta/doenca/estado/</code> com o nome <code>data_chatid_planta_doenca_estado</code>.
         Reprovar exclui o arquivo, mas a decisão fica registrada. Imagens para teste não passam por aqui.
         <br>Já aprovadas: {{ approved_total }}. Reprovadas: {{ rejected_total }}.
         {% if awaiting_description_total %}
@@ -172,7 +172,7 @@
 
                 disease.addEventListener('change', function () {
                     var chosen = findDisease(disease.value);
-                    var states = (chosen ? chosen.states : []).map(function (e) { return {value: e, label: e}; });
+                    var states = (chosen ? chosen.states : []).map(function (e) { return {value: e.id, label: e.name}; });
                     fill(state, states, states.length ? 'Escolha…' : 'Nenhum estado cadastrado — digite abaixo');
                     state.disabled = !disease.value || !states.length;
                     newState.disabled = !disease.value;

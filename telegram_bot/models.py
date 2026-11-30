@@ -229,9 +229,8 @@ class TelegramPhoto(models.Model):
     description_number = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name="Número no lote")
 
     # Categorização feita por quem aprova. A planta é a cultura da doença
-    # (disease.culture_disease). SET_NULL: apagar uma doença não apaga a imagem.
-    # O estado é um dos itens de disease.states, copiado como texto: renomear o
-    # estado na doença depois não altera as imagens já aprovadas.
+    # (disease.culture_disease) e o estado, um DiseaseState dessa doença.
+    # SET_NULL: apagar uma doença ou um estado não apaga a imagem.
     disease = models.ForeignKey(
         'disease.Disease',
         on_delete=models.SET_NULL,
@@ -240,7 +239,14 @@ class TelegramPhoto(models.Model):
         related_name='telegram_photos',
         verbose_name="Doença"
     )
-    disease_state = models.CharField(max_length=60, blank=True, verbose_name="Estado")
+    disease_state = models.ForeignKey(
+        'disease.DiseaseState',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='telegram_photos',
+        verbose_name="Estado"
+    )
 
     # Só imagens de treino passam por revisão; nas de teste estes campos ficam vazios.
     # A decisão fica sempre registrada: reprovar apaga só o arquivo, e o registro

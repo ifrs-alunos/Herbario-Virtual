@@ -96,8 +96,11 @@ Regras:
   Quem tiver um token exposto por engano deve revogá-lo no @BotFather (`/revoke`) e gerar outro.
 - **Nunca use o token de produção no seu `.env` local.** O Telegram só permite uma instância lendo mensagens por bot.
   Com o mesmo token nos dois lugares, o bot local e o de produção se derrubam alternadamente (erro `Conflict` no log).
-- Se `TELEGRAM_BOT_TOKEN` estiver vazio, o serviço `bot` não sobe e nenhum alerta sai pelo Telegram. O site continua
-  funcionando normalmente.
+- Se `TELEGRAM_BOT_TOKEN` estiver vazio, o serviço `bot` fica parado, avisando no log a cada hora, e nenhum alerta sai
+  pelo Telegram. O site continua funcionando normalmente. Depois de preencher o token, recrie o serviço com
+  `docker compose up -d bot`.
+- Se o bot parar de ouvir mensagens (sem rede ao iniciar, token recusado), o processo encerra com erro e o Docker o
+  reinicia sozinho. Para acompanhar: `docker compose logs -f bot`.
 
 No `.env` de desenvolvimento:
 
@@ -117,10 +120,28 @@ então baixa os arquivos:
 | `1` — treinar | `media-ia/training/pending/` |
 | `2` — testar | `media-ia/test/` |
 
+Depois da resposta `1`, o bot pede uma breve descrição de cada imagem de treino (planta, se está saudável, que doença
+pode ter). Num lote com várias imagens, ele marca cada uma com um número e a pessoa responde uma linha por imagem
+(`1 - Folha de soja saudável`), numa mensagem só ou em várias. A imagem só vai para a revisão depois de descrita.
+
 As imagens de treino só entram no modelo depois de revisadas por um administrador no painel, em **Módulos em
-desenvolvimento → Modelos de IA** (permissão `telegram_bot.approve_telegramphoto`, do grupo `admins`). Aprovar move o
-arquivo para `media-ia/training/approved/`; reprovar apaga o registro e o arquivo. Imagens de teste não passam por
-revisão, e as de treino enviadas por um administrador já nascem aprovadas, direto em `media-ia/training/approved/`. Imagens de treino gravadas antes da revisão existir (direto em `media-ia/training/`) também aparecem na fila.
+desenvolvimento → Modelos de IA** (permissão `telegram_bot.approve_telegramphoto`, do grupo `admins`). Isso vale também
+para as imagens enviadas por um administrador. Na revisão, quem aprova escolhe a doença (a planta é a cultura dela) e o
+estado, um dos estados cadastrados para aquela doença. Aprovar move o arquivo para
+`media-ia/training/approved/<planta>/<doenca>/<estado>/` (ex.: `soja/ferrugem-asiatica/doente/`), pasta criada na
+primeira aprovação de cada combinação. Reprovar apaga só o arquivo: o registro fica no banco com a decisão, quem decidiu
+e quando. Imagens de teste não passam por revisão. Imagens de treino gravadas antes da revisão existir (direto em
+`media-ia/training/`) também aparecem na fila.
+
+Imagens aprovadas antes da separação por pasta, ou cuja doença ou estado mudou depois, são reorganizadas com:
+
+```
+docker compose exec labfito python manage.py organize_approved_photos --dry-run   # só mostra o que faria
+docker compose exec labfito python manage.py organize_approved_photos
+```
+
+O comando pode ser rodado mais de uma vez. Imagens sem doença ou estado (apagados depois da aprovação) ficam onde estão
+e aparecem no relatório.
 
 O banco (`TelegramPhoto`) guarda só os dados do envio e o caminho do arquivo relativo a `media-ia/`; o binário fica na
 pasta. `media-ia/` não é servida pelo site e as imagens não são versionadas. No admin, a pré-visualização passa por uma
@@ -131,7 +152,7 @@ rota restrita à equipe.
 | Comando | O que faz |
 |---|---|
 | `/start` | Vincula a conversa à conta do Labfito (pelo `@` informado no perfil) e volta a receber alertas |
-| `/stop` | Para de receber alertas, sem desfazer o vínculo |
+| `/stop` | Para de receber alertas, sem desfazer o vínculo. Numa conversa sem vínculo, explica como vincular |
 | `/teste` | Mostra um exemplo de alerta |
 | `/ajuda` ou `/help` | Explica o que o bot faz para o tipo de conta de quem pergunta |
 
@@ -139,12 +160,18 @@ Qualquer mensagem que o bot não sabe tratar (texto solto, comando inexistente, 
 mesma ajuda, chamando a pessoa pelo nome. Há um texto para cada tipo de conta: sem vínculo, usuário comum, contribuidor
 e administrador.
 
+#### Formatação dos alertas
+
+As mensagens usam o Markdown do Telegram, em que `_`, `*`, `` ` `` e `[` têm significado. No alerta automático, os
+nomes da estação e do modelo são escapados. Se mesmo assim o Telegram recusar a formatação (por exemplo, um `_` sem par
+na mensagem digitada no alerta manual), o envio é refeito em texto simples: o alerta chega sem negrito, mas chega.
+
 ### Pontos de interesse
 
 Em **Alertas → Pontos de Interesse**, no painel, cada usuário cadastra os locais para os quais quer receber alertas:
 endereço urbano, endereço rural, coordenadas ou uma estação já cadastrada. Cada ponto tem um raio em km (padrão 20). Os
-pontos do usuário logado aparecem no mapa (`/alertas/mapa`) junto das estações. O envio de alertas ainda não filtra
-pelos pontos.
+pontos do usuário logado aparecem no mapa (`/alertas/mapa`) junto das estações. Os alertas, automáticos e manuais, só
+chegam a quem tem pelo menos um ponto com a estação dentro do raio (ver `alerts/recipients.py`).
 
 O fundo dos mapas vem do [OpenStreetMap](https://www.openstreetmap.org/), sem conta, token nem custo. A política de uso
 dele pede atribuição visível e o `Referer` do site; por isso as páginas com mapa têm uma

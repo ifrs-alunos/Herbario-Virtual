@@ -133,8 +133,23 @@ class MathModel(BaseModel):
                 condition_window.save()
             
             current_data = report.get_sensor_data()
-            current_value = self.evaluate_with_data(current_data)
-            print(f"🧮 Valor calculado: {current_value:.3f}")
+            raw_value = self.evaluate_with_data(current_data)
+
+            # Peso pelo intervalo de envio da estação (Station.report_interval_minutes).
+            #
+            # Cada relatório representa o tempo desde o relatório anterior. Sem peso,
+            # uma estação que envia a cada 10 min soma 6 valores por hora e uma que
+            # envia a cada hora soma 1, e o mesmo alert_threshold (um por modelo,
+            # para todas as estações dele) significa coisas diferentes. Com o
+            # intervalo preenchido, soma-se `valor × intervalo / 60`: o acumulado
+            # passa a ser "por hora" em qualquer estação. Ex.: intervalo de 30 min
+            # soma metade do valor; de 60 min, o valor inteiro.
+            #
+            # Intervalo vazio: peso 1, ou seja, soma o valor inteiro a cada relatório
+            # (comportamento anterior ao campo). O MathModelResult.value continua
+            # guardando o valor sem peso; só o acumulado usa o peso.
+            current_value = raw_value * station.accumulation_weight
+            print(f"🧮 Valor calculado: {raw_value:.3f} (peso {station.accumulation_weight:.3f} -> {current_value:.3f})")
             
             if condition_window.is_accumulation_active:
                 print("📈 Acumulação já está ativa")
@@ -145,7 +160,7 @@ class MathModel(BaseModel):
                 
                 print(f"➕ Acumulado: {condition_window.current_accumulated_value:.3f}")
                 
-                self._check_and_trigger_alert(condition_window, report.time)
+                self._check_and_trigger_alert(condition_window, report)
                 
             else:
                 print("🚀 Iniciando nova acumulação")
@@ -159,12 +174,12 @@ class MathModel(BaseModel):
                 print(f"🎯 Primeiro valor: {current_value:.3f}")
                 print(f"🕒 Acumulação iniciada em: {current_time}")
                 
-                self._check_and_trigger_alert(condition_window, report.time)
+                self._check_and_trigger_alert(condition_window, report)
             
             result = MathModelResult.objects.create(
                 mathmodel=self,
                 station=station,
-                value=current_value,
+                value=raw_value,
                 accumulated_value=condition_window.current_accumulated_value,
                 date=report.time,
                 is_alert_triggered=False
@@ -179,7 +194,7 @@ class MathModel(BaseModel):
             traceback.print_exc()
             return None
         
-    def _check_and_trigger_alert(self, condition_window, report_time):
+    def _check_and_trigger_alert(self, condition_window, report):
         """Verifica e dispara alerta - COM TIMEZONE CORRETO"""
         from django.utils import timezone
         
@@ -193,7 +208,7 @@ class MathModel(BaseModel):
         
         if not self.require_minimum_hours or self.min_conditions_hours == 0:
             print("🚨 Disparando alerta IMEDIATO (sem horas mínimas)")
-            self._trigger_alert_from_window(condition_window)
+            self._trigger_alert_from_window(condition_window, report)
             return True
 
         current_time = timezone.localtime(timezone.now())
@@ -202,7 +217,7 @@ class MathModel(BaseModel):
             expected_local = timezone.localtime(condition_window.expected_alert_time)
             if current_time >= expected_local:
                 print("🚨 DISPARANDO ALERTA AGENDADO - tempo mínimo atingido!")
-                self._trigger_alert_from_window(condition_window)
+                self._trigger_alert_from_window(condition_window, report)
                 return True
             else:
                 tempo_restante = expected_local - current_time
@@ -346,34 +361,56 @@ class MathModel(BaseModel):
         )
 
     def trigger_alert(self, station, accumulated_value, current_data, condition_window=None):
+        """Grava e envia um alerta automático deste modelo para a estação.
+
+        Os destinatários são os usuários com ponto de interesse no raio da estação
+        (ver alerts/recipients.py). Retorna o AlertHistory criado, ou None se não
+        houve alerta. O que acontece com o acumulado (condition_window):
+
+        - Alerta automático do mesmo modelo e estação nas últimas 6 h: não envia e
+          **zera** o acumulado. O ciclo recomeça do zero, em vez de o acumulado
+          crescer até a janela de 6 h acabar e disparar com um valor inflado.
+        - Erro ao gravar ou ao enviar, ou o Telegram falhou para **todos** os
+          destinatários: o registro é desfeito e o acumulado é **mantido**. O
+          próximo relatório tenta de novo.
+        - Ninguém no raio da estação: o alerta fica registrado (com "Enviado a 0
+          de 0") e o acumulado é zerado, como num envio normal — não é um erro.
+
+        Quem zera o acumulado depois de um alerta criado é _trigger_alert_from_window.
+        """
         from alerts.models.alert_history import AlertHistory
-        
+
         try:
+            # Só alertas automáticos contam: um alerta manual enviado pelo
+            # painel não impede o automático do mesmo modelo e estação
             alerta_recente = AlertHistory.objects.filter(
                 math_model=self,
                 station=station,
+                origin=AlertHistory.Origin.AUTOMATIC,
                 timestamp__gte=timezone.now() - timedelta(hours=6)
             ).exists()
-            
+
             if alerta_recente:
-                print("⏰ Alerta recente encontrado - evitando duplicação")
+                print("⏰ Alerta recente encontrado - evitando duplicação e zerando o acumulado")
+                if condition_window is not None:
+                    self._reset_accumulation(condition_window)
                 return None
-            
+
             disease_name = self.disease.name_disease if self.disease else "Doença"
             disease_description = getattr(self.disease, 'symptoms_disease', None) or "Condições favoráveis para desenvolvimento"
-            
+
             format_data = {
-                'value': accumulated_value, 
+                'value': accumulated_value,
                 'station': station.alias,
                 'disease': disease_name,
                 'temp': current_data.get('t', 0),
                 't': current_data.get('t', 0),
-                'rh': current_data.get('rh', 0), 
+                'rh': current_data.get('rh', 0),
                 'humidity': current_data.get('rh', 0),
                 'rain': current_data.get('rain', 0),
                 'model': self.name
             }
-            
+
             if self.alert_message:
                 try:
                     alert_message = self.alert_message.format(**format_data)
@@ -382,20 +419,41 @@ class MathModel(BaseModel):
                     alert_message = f"Condições favoráveis para {disease_name}. Valor: {accumulated_value:.3f}"
             else:
                 alert_message = f"Condições favoráveis para {disease_name}."
-            
+
             alerta = AlertHistory.objects.create(
                 math_model=self,
                 station=station,
+                origin=AlertHistory.Origin.AUTOMATIC,
                 details=f"Valor acumulado: {accumulated_value:.2f} | Modelo: {self.name}",
+                # alert_value é obrigatório no banco: sem ele a gravação falhava
+                # e o alerta automático nunca chegava ao envio pelo Telegram
+                alert_value=accumulated_value,
                 calculated_value=accumulated_value,
                 alert_message=alert_message
             )
-            
-            telegram_success = self._send_telegram_direct(station, accumulated_value, current_data, alert_message, condition_window, disease_name, disease_description)
-            
-            print(f"✅ Alerta criado: {disease_name} - {accumulated_value:.3f}")
+
+            try:
+                enviados, total = self._send_telegram_direct(
+                    station, accumulated_value, current_data, alert_message,
+                    condition_window, disease_name, disease_description,
+                )
+            except Exception:
+                alerta.delete()
+                raise
+
+            if total and not enviados:
+                # Ninguém recebeu: sem registro, a checagem das 6 h não barra a
+                # próxima tentativa, e o acumulado (mantido) dispara de novo
+                print(f"❌ Telegram falhou para os {total} destinatários - alerta desfeito, acumulado mantido")
+                alerta.delete()
+                return None
+
+            alerta.details += f" | Enviado a {enviados} de {total} usuário(s)"
+            alerta.save(update_fields=['details'])
+
+            print(f"✅ Alerta criado: {disease_name} - {accumulated_value:.3f} - enviado a {enviados}/{total}")
             return alerta
-                
+
         except Exception as e:
             print(f"Erro no trigger_alert: {e}")
             import traceback
@@ -403,39 +461,42 @@ class MathModel(BaseModel):
             return None
 
     def _send_telegram_direct(self, station, accumulated_value, current_data, alert_message, condition_window=None, disease_name=None, disease_description=None):
-        """Função para envio direto via Telegram"""
-        try:
-            from telegram_bot.models import TelegramUser
-            from telegram_bot.services import broadcast_alert
+        """Envia o alerta pelo Telegram a quem tem ponto de interesse no raio da estação.
 
-            usuarios = TelegramUser.objects.receiving_alerts()
+        Retorna (enviados, total). Erros sobem para trigger_alert, que desfaz o registro.
+        """
+        from alerts.recipients import telegram_users_near
+        from telegram_bot.services import broadcast_alert, escape_md
 
-            if not usuarios.exists():
-                print("Nenhum usuário vinculado a uma conta para receber alertas")
-                return False
+        usuarios = telegram_users_near([station])
 
-            print(f"Enviando para {usuarios.count()} usuários")
+        if not usuarios.exists():
+            print("Nenhum usuário com ponto de interesse no raio da estação")
+            return 0, 0
 
-            temp = current_data.get('t', 0) or 0
-            humidity = current_data.get('rh', 0) or 0
-            
-            full_message = (
-                f"🚨 *ALERTA DE {disease_name.upper()}* 🚨\n\n"
-                f"📍 *Estação:* {station.alias}\n"
-                f"📊 *Modelo:* {self.name}\n"
-                f"🌡️ *Temperatura:* {temp:.1f}°C\n"
-                f"💧 *Umidade:* {humidity:.1f}%\n"
-                f"\n💬 *Recomendação:*\n{alert_message}"
-            )
-            
-            enviados, total = broadcast_alert(full_message, usuarios)
+        temp = current_data.get('t', 0) or 0
+        humidity = current_data.get('rh', 0) or 0
 
-            print(f"Alertas enviados: {enviados}/{total}")
-            return enviados > 0
+        # Os nomes vêm do cadastro e podem ter `_`, `*` ou `[`, que o Markdown do
+        # Telegram interpreta. Fora do negrito, escape_md; dentro dele o escape não
+        # vale e só o `*` atrapalha, então sai. A recomendação é texto livre de
+        # quem cadastrou o modelo e fica como está: se a formatação dela estiver
+        # quebrada, send_telegram_message reenvia como texto simples.
+        doenca = (disease_name or "doença").upper().replace('*', '')
 
-        except Exception as e:
-            print(f"Erro no envio: {e}")
-            return False
+        full_message = (
+            f"🚨 *ALERTA DE {doenca}* 🚨\n\n"
+            f"📍 *Estação:* {escape_md(station.alias)}\n"
+            f"📊 *Modelo:* {escape_md(self.name)}\n"
+            f"🌡️ *Temperatura:* {temp:.1f}°C\n"
+            f"💧 *Umidade:* {humidity:.1f}%\n"
+            f"\n💬 *Recomendação:*\n{alert_message}"
+        )
+
+        enviados, total = broadcast_alert(full_message, usuarios)
+
+        print(f"Alertas enviados: {enviados}/{total}")
+        return enviados, total
 
     def recalculate_all_windows(self, station=None):
         from alerts.models.tempo_de_analise import AnalysisWindow
@@ -486,6 +547,7 @@ class MathModel(BaseModel):
             alerta_existente = AlertHistory.objects.filter(
                 math_model=self,
                 station=resultado.station,
+                origin=AlertHistory.Origin.AUTOMATIC,
                 calculated_value=resultado.accumulated_value,
                 timestamp__date=resultado.date.date()
             ).exists()
@@ -639,20 +701,22 @@ class MathModel(BaseModel):
         except Exception as e:
             print(f"❌ Erro ao verificar alertas pendentes: {e}")
 
-    def _trigger_alert_from_window(self, condition_window):
-        """Dispara alerta a partir de um ConditionWindow"""
+    def _trigger_alert_from_window(self, condition_window, report=None):
+        """Dispara o alerta de uma ConditionWindow e, se ele foi criado, zera o acumulado.
+
+        `report` é o relatório que fez o acumulado atingir o limite: a temperatura e
+        a umidade da mensagem vêm dele. Sem `report` (alerta agendado, disparado
+        pela task), usa o relatório mais recente da estação. Antes o relatório era
+        procurado pela hora exata de last_valid_report, que é a hora do servidor e
+        nunca coincide com a do relatório — a mensagem saía com 0 °C e 0 %.
+        """
         try:
             from alerts.models.report import Report
-            last_report = Report.objects.filter(
-                station=condition_window.station,
-                time=condition_window.last_valid_report
-            ).first()
 
-            current_data = {}
-            if last_report:
-                current_data = last_report.get_sensor_data()
-            else:
-                current_data = {'t': 0, 'rh': 0, 'rain': 0}
+            if report is None:
+                report = Report.objects.filter(station=condition_window.station).order_by('-time').first()
+
+            current_data = report.get_sensor_data() if report else {'t': 0, 'rh': 0, 'rain': 0}
 
             alerta = self.trigger_alert(
                 condition_window.station,
@@ -661,7 +725,6 @@ class MathModel(BaseModel):
                 condition_window
             )
 
-            # Reset accumulation after alert is triggered
             if alerta:
                 print("🔄 Resetando acumulação após alerta disparado")
                 self._reset_accumulation(condition_window)

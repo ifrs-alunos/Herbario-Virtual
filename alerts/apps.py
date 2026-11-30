@@ -7,6 +7,5 @@ logger = logging.getLogger(__name__)
 class AlertsConfig(AppConfig):
     name = 'alerts'
     
-    def ready(self):
-        import alerts.signals
-        print("✅ SIGNALS registrados - processamento por readings")
+    # Não há mais signals: o relatório é processado uma única vez pela
+    # ReportView, depois de gravadas todas as leituras.

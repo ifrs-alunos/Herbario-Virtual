@@ -3,7 +3,7 @@
 O contribuidor (ou administrador) manda a imagem pelo Telegram, descreve o que
 ela mostra e ela fica em media-ia/training/pending/. Aqui um administrador a
 aprova escolhendo planta, doença e estado (o arquivo vai para
-media-ia/training/approved/ com esses dados no nome) ou reprova (apaga registro e
+media-ia/training/approved/<planta>/<doenca>/<estado>/, com esses dados também no nome) ou reprova (apaga registro e
 arquivo, mantendo o registro com a decisão). As regras ficam em telegram_bot/services.py; estas views só recebem o
 clique.
 """
@@ -56,8 +56,11 @@ class AIModelReviewListView(LoginRequiredMixin, PermissionRequiredMixin, ListVie
         data['cultures'] = Culture.objects.all()
         data['catalog'] = {
             'diseases': [
-                {'id': d.pk, 'name': d.name_disease, 'culture': d.culture_disease_id, 'states': d.states}
-                for d in Disease.objects.order_by('name_disease')
+                {
+                    'id': d.pk, 'name': d.name_disease, 'culture': d.culture_disease_id,
+                    'states': [{'id': e.pk, 'name': e.name} for e in d.states.all()],
+                }
+                for d in Disease.objects.order_by('name_disease').prefetch_related('states')
             ],
         }
         return data

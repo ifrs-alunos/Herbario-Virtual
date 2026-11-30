@@ -43,10 +43,15 @@
                             <label for="station" class="form-label">Estação *</label>
                             <select name="station" id="station" class="form-control" required onchange="updateMessagePreview()">
                                 <option value="">Selecione uma estação</option>
+                                <option value="{{ all_stations }}">Todas as estações</option>
                                 {% for station in stations %}
                                 <option value="{{ station.id }}">{{ station.alias }}</option>
                                 {% endfor %}
                             </select>
+                            <small class="form-text text-muted">
+                                Recebem o alerta os usuários vinculados ao Telegram com ponto de interesse no raio
+                                da estação (ou de qualquer estação, em "Todas as estações").
+                            </small>
                         </div>
                     </div>
                 </div>

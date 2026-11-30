@@ -31,7 +31,8 @@ urlpatterns = [
     path("fitopatologico/", include("disease.urls", namespace="disease")),
     path("alertas/", include("alerts.urls", namespace="alerts")),
     path("tinymce/", include("tinymce.urls")),
-    path("alertas/", include("whatsapp_messages.urls")),
+    # WhatsApp desativado (ver o comentário de "whatsapp_messages" no settings.py)
+    # path("alertas/", include("whatsapp_messages.urls")),
     #path('telegram/webhook/', telegram_webhook),
     
 ]

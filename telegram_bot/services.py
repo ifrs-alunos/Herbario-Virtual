@@ -264,25 +264,42 @@ def training_file_name(photo, disease, state):
         str(photo.telegram_user.chat_id),
         slugify(disease.culture_disease.name),
         slugify(disease.name_disease),
-        slugify(state),
+        state.slug,
     ]
 
     return "{}{}".format("_".join(partes), extensao)
+
+
+def training_approved_dir(disease, state):
+    """Pasta da imagem aprovada: training/approved/<planta>/<doença>/<estado>.
+
+    Ex.: training/approved/soja/ferrugem-asiatica/doente. Cada combinação de
+    cultura, doença e estado ganha a sua pasta na primeira aprovação — as pastas
+    não são criadas antes, para que não haja classe vazia no conjunto de treino.
+    """
+
+    return posixpath.join(
+        TRAINING_APPROVED_DIR,
+        slugify(disease.culture_disease.name),
+        slugify(disease.name_disease),
+        state.slug,
+    )
 
 
 def approve_training_photo(photo_id, user, disease, state):
     """Aprova e categoriza uma imagem de treino.
 
     Grava a doença e o estado escolhidos (a planta é a cultura da doença; o
-    estado, um dos itens de disease.states) e move o arquivo para
-    media-ia/training/approved/, renomeado por training_file_name.
+    estado, um DiseaseState dela) e move o arquivo para a pasta da combinação
+    em media-ia/training/approved/ (ver training_approved_dir), renomeado por
+    training_file_name.
 
-    Levanta ValueError se o estado não estiver na lista da doença, e
+    Levanta ValueError se o estado não for da doença, e
     TelegramPhoto.DoesNotExist se a imagem não estiver aguardando aprovação (já
     aprovada, reprovada por outro administrador ou de teste).
     """
 
-    if state not in disease.states:
+    if state.disease_id != disease.pk:
         raise ValueError("O estado \"{}\" não pertence à doença \"{}\"".format(state, disease))
 
     with transaction.atomic():
@@ -298,7 +315,7 @@ def approve_training_photo(photo_id, user, disease, state):
         storage = photo.image.storage
         origem = photo.image.name
         destino = storage.get_available_name(
-            posixpath.join(TRAINING_APPROVED_DIR, training_file_name(photo, disease, state))
+            posixpath.join(training_approved_dir(disease, state), training_file_name(photo, disease, state))
         )
 
         os.makedirs(os.path.dirname(storage.path(destino)), exist_ok=True)
@@ -563,17 +580,91 @@ def get_link_state(chat_id):
     return 'linked'
 
 
+class ProfileTelegramState:
+    """Situação do Telegram de um perfil, vista da tela "Dados pessoais" """
+
+    EMPTY = 'empty'      # nenhum @ informado
+    PENDING = 'pending'  # @ informado, mas ninguém enviou /start com ele ainda
+    LINKED = 'linked'    # vinculado e recebendo alertas
+    PAUSED = 'paused'    # vinculado, mas a pessoa enviou /stop
+    TAKEN = 'taken'      # a conversa com esse @ está ligada a outra conta
+
+
+ProfileTelegramStatus = namedtuple('ProfileTelegramStatus', 'state username bot_username bot_url')
+
+
+def bot_username():
+    return getattr(settings, 'TELEGRAM_BOT_USERNAME', '') or 'labfito_vacaria_bot'
+
+
+def profile_telegram_status(profile):
+    """Diz o que falta para este perfil receber os alertas pelo bot.
+
+    O vínculo em si é feito por link_by_telegram_username() (no /start) e por
+    telegram_bot.signals.sync_profile_link() (ao salvar o perfil); aqui só se lê
+    o resultado, para a tela orientar o usuário sobre o próximo passo.
+    """
+
+    bot = bot_username()
+    username = profile.telegram_username or ''
+
+    def status(state):
+        return ProfileTelegramStatus(state, username, bot, f"https://t.me/{bot}")
+
+    vinculado = TelegramUser.objects.filter(profile=profile).first() if profile.pk else None
+
+    if vinculado is not None:
+        return status(ProfileTelegramState.LINKED if vinculado.is_active
+                      else ProfileTelegramState.PAUSED)
+
+    if not username:
+        return status(ProfileTelegramState.EMPTY)
+
+    if TelegramUser.objects.filter(username__iexact=username, profile__isnull=False).exists():
+        return status(ProfileTelegramState.TAKEN)
+
+    return status(ProfileTelegramState.PENDING)
+
+
+def escape_md(text):
+    """Escapa `_`, `*`, `` ` `` e `[` de um texto que vai FORA de negrito/itálico
+    numa mensagem com parse_mode="Markdown". Dentro de uma entidade o escape não
+    vale: lá a barra apareceria na mensagem."""
+
+    from telegram.helpers import escape_markdown
+
+    return escape_markdown(str(text), version=1)
+
+
+def _erro_de_formatacao(response):
+    """400 do Telegram por Markdown inválido ("can't parse entities")"""
+
+    return response.status_code == 400 and "can't parse entities" in (response.text or '')
+
+
 def send_telegram_message(chat_id, text, parse_mode="Markdown"):
     """Envia uma mensagem pela API HTTP do Telegram.
+
+    Se o Telegram recusar a formatação — um `_` ou `*` sem par vindo do nome de
+    uma estação ou do texto digitado no painel —, reenvia sem parse_mode: a
+    mensagem chega sem negrito, mas chega.
 
     Retorna (ok, status_code) — status_code é None quando a requisição nem saiu.
     """
 
     url = "{}{}/sendMessage".format(settings.TELEGRAM_API_URL, settings.TELEGRAM_BOT_TOKEN)
-    payload = {'chat_id': chat_id, 'text': text, 'parse_mode': parse_mode}
+    payload = {'chat_id': chat_id, 'text': text}
+    if parse_mode:
+        payload['parse_mode'] = parse_mode
 
     try:
         response = requests.post(url, json=payload, timeout=10)
+
+        if parse_mode and _erro_de_formatacao(response):
+            print("⚠️ Markdown recusado para {}, reenviando como texto simples: {}".format(
+                chat_id, response.text))
+            texto_simples = {'chat_id': chat_id, 'text': text}
+            response = requests.post(url, json=texto_simples, timeout=10)
     except Exception as e:
         print("❌ Erro ao enviar mensagem para {}: {}".format(chat_id, e))
         return False, None

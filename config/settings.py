@@ -46,7 +46,11 @@ INSTALLED_APPS = [
     "background_task",
     "herbarium",
     "disease",
-    "whatsapp_messages",
+    # Desativado em 05/11/2026: os alertas saem só pelo Telegram (telegram_bot).
+    # O código fica em whatsapp_messages/ e os dados continuam no banco, sem uso
+    # (ver accounts/migrations/0010_desativa_whatsapp.py). Para reativar, veja
+    # whatsapp_messages/__init__.py.
+    # "whatsapp_messages",
     "telegram_bot.apps.TelegramBotConfig",
     "celery",
     # dashboard deve ficar por ultimo na lista

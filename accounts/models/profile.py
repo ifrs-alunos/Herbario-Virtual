@@ -60,18 +60,22 @@ class Profile(models.Model):
         help_text=("Seu @ no Telegram, sem o @. Opcional — necessário apenas "
                    "para receber os alertas pelo bot.")
     )
-    whatsapp_enabled = models.BooleanField(
-        default=False,
-        verbose_name="Receber alertas por WhatsApp"
-    )
-    whatsapp_verified = models.BooleanField(
-        default=False, 
-        verbose_name="WhatsApp Verificado"
-    )
-    whatsapp_opt_in = models.BooleanField(
-        default=False, 
-        verbose_name="Receber Alertas no WhatsApp"
-    )
+    # WhatsApp desativado em 05/11/2026 (ver whatsapp_messages/__init__.py). As
+    # colunas continuam no banco, com os dados, e ganharam DEFAULT false em
+    # accounts/migrations/0010_desativa_whatsapp.py para que o perfil possa ser
+    # gravado sem elas. Os campos ficam aqui comentados para reativar.
+    # whatsapp_enabled = models.BooleanField(
+    #     default=False,
+    #     verbose_name="Receber alertas por WhatsApp"
+    # )
+    # whatsapp_verified = models.BooleanField(
+    #     default=False,
+    #     verbose_name="WhatsApp Verificado"
+    # )
+    # whatsapp_opt_in = models.BooleanField(
+    #     default=False,
+    #     verbose_name="Receber Alertas no WhatsApp"
+    # )
     cpf = models.CharField(max_length=11, verbose_name="CPF")
     rg = models.CharField(max_length=10, verbose_name="RG")
     alerts_for_diseases = models.ManyToManyField(
@@ -91,13 +95,22 @@ class Profile(models.Model):
         super().save(*args, **kwargs)
 
     def send_alert(self, disease):
-        """Envia alerta para o usuário"""
-        if hasattr(self, 'messageconfirmation'):
-            from whatsapp_messages.functions import send_telegram_message
-            send_telegram_message(
-                self.messageconfirmation.telegram_chat_id, 
-                f"Alerta de doença: {disease.name_disease}"
-            )
+        """Envia alerta para o usuário pela conversa do Telegram vinculada.
+
+        Antes lia o chat de whatsapp_messages.MessageConfirmation (desativado).
+        Não envia a quem não vinculou o Telegram ou pausou os alertas com /stop.
+        Retorna True se a mensagem saiu.
+        """
+        telegram_user = getattr(self, 'telegram_user', None)
+        if telegram_user is None or not telegram_user.receives_alerts:
+            return False
+
+        from telegram_bot.services import send_telegram_message
+        enviado, _ = send_telegram_message(
+            telegram_user.chat_id,
+            f"Alerta de doença: {disease.name_disease}"
+        )
+        return enviado
 
     def can_send_solicitation(self):
         """Verifica se pode enviar nova solicitação"""
