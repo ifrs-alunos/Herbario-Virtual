@@ -122,28 +122,32 @@ class Report(BaseModel):
 
             for math_model in math_models:
                 try:
-                    if not self._verificar_requisitos_do_modelo(math_model):
-                        print(f"❌ Modelo {math_model.name} não atende requisitos - pulando")
-                        continue
-                    
-                    print(f"🔍 Processando modelo: {math_model.name}")
-                    
-                    resultado = math_model.process_accumulation(self.station, self)
-                    
-                    if resultado:
-                        if resultado.is_alert_triggered:
-                            print(f"🚨🚨🚨 ALERTA DISPARADO por {math_model.name}!")
-                        else:
-                            print(f"ℹ️ Modelo {math_model.name} processado - sem alerta")
-                    else:
-                        print(f"❌ process_accumulation retornou None para {math_model.name}")
-                        
+                    self.processar_modelo(math_model)
                 except Exception as e:
                     print(f"❌ Erro no modelo {math_model.name}: {e}")
                     continue
-                    
+
         except Exception as e:
             print(f"❌ Erro no processamento de modelos matemáticos: {e}")
+
+    def processar_modelo(self, math_model):
+        """Processa este relatório para um modelo: requisitos, acumulado e alerta.
+
+        É o mesmo caminho para o processamento normal e para a simulação de um
+        modelo sobre o histórico (comando simular_modelo), para que os dois nunca
+        divirjam. Retorna o MathModelResult, ou None se o modelo não processou.
+        """
+        if not self._verificar_requisitos_do_modelo(math_model):
+            print(f"❌ Modelo {math_model.name} não atende requisitos - pulando")
+            return None
+
+        print(f"🔍 Processando modelo: {math_model.name}")
+
+        resultado = math_model.process_accumulation(self.station, self)
+
+        if resultado is None:
+            print(f"❌ process_accumulation retornou None para {math_model.name}")
+        return resultado
 
     def _verificar_requisitos_do_modelo(self, math_model):
         try:

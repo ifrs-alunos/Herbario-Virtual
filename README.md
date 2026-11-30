@@ -189,6 +189,24 @@ estão quebrados:
 docker compose exec labfito python manage.py test alerts.tests.test_interest_points
 ```
 
+### Modelos matemáticos: teste e simulação
+
+Cada modelo matemático tem um **Modo**. Em **Produção**, envia os alertas pelo Telegram. Em **Teste**, calcula e
+registra no histórico os alertas que teria disparado (origem "Teste (não enviado)"), sem enviar nada: serve para
+avaliar modelos novos com os dados reais, em paralelo aos de produção. Uma pessoa recebe no máximo um alerta automático
+de cada doença a cada 6 horas, mesmo com vários modelos da doença em produção.
+
+Para avaliar um modelo com os relatórios já gravados, sem gravar nem enviar nada:
+
+```bash
+docker compose exec labfito python manage.py simular_modelo <id do modelo> [--estacao <station_id>] \
+  [--inicio AAAA-MM-DD] [--fim AAAA-MM-DD] [--csv arquivo.csv]
+```
+
+Os próximos passos para rodar e comparar vários modelos (e, no futuro, modelos de IA) estão em
+[Docs/sugestoes-e-melhorias.md](Docs/sugestoes-e-melhorias.md), e o registro do que já foi implementado, em
+[Docs/historico-de-implementacoes.md](Docs/historico-de-implementacoes.md).
+
 ### Produção
 
 O repositório não tem deploy automático. Enviar código ao GitHub **não altera** o servidor: a atualização é feita no

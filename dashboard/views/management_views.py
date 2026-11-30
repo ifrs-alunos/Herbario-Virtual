@@ -177,7 +177,8 @@ class ManualAlertView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView)
         context = super().get_context_data(**kwargs)
         context['link'] = 'manual_alert'
         from alerts.models import MathModel, Station
-        context['math_models'] = MathModel.objects.filter(is_active=True)
+        # Modelos em teste não entram: o alerta manual vai para usuários reais
+        context['math_models'] = MathModel.objects.filter(is_active=True, mode=MathModel.Mode.PRODUCTION)
         context['stations'] = Station.objects.all()
         context['all_stations'] = self.ALL_STATIONS
         return context
@@ -195,7 +196,7 @@ class ManualAlertView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView)
             from alerts.recipients import telegram_users_near
             from django.utils import timezone
 
-            math_model = MathModel.objects.get(id=math_model_id)
+            math_model = MathModel.objects.get(id=math_model_id, mode=MathModel.Mode.PRODUCTION)
 
             if station_id == self.ALL_STATIONS:
                 station = None

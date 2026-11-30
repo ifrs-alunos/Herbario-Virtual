@@ -229,7 +229,7 @@ class ReportAdmin(admin.ModelAdmin):
 
 @admin.register(Station)
 class StationAdmin(admin.ModelAdmin):
-    list_display = ('alias', 'station_id', 'region', 'report_interval_minutes', 'lat_coordinate', 'lon_coordinate')
+    list_display = ('alias', 'station_id', 'region', 'lat_coordinate', 'lon_coordinate')
     list_filter = ('alias', 'region')
     search_fields = ('alias', 'station_id', 'description')
 
@@ -266,8 +266,9 @@ class MathModelAdmin(admin.ModelAdmin):
         'disease',
         'evaluation_period', 
         'require_continuous_reports', 
-        'alert_threshold', 
+        'alert_threshold',
         'is_active',
+        'mode',
         'require_minimum_hours',
         'min_conditions_hours',
         'retrospective_analysis_hours'
@@ -282,14 +283,14 @@ class MathModelAdmin(admin.ModelAdmin):
         'retrospective_analysis_hours'
     ]
     
-    list_filter = ['disease', 'is_active', 'require_minimum_hours']
+    list_filter = ['disease', 'is_active', 'mode', 'require_minimum_hours']
     
     filter_horizontal = ['stations']
     inlines = [MathModelRequirementInline]
     
     fieldsets = (
         ('Geral', {
-            'fields': ('name', 'source_code', 'disease', 'stations', 'is_active')
+            'fields': ('name', 'source_code', 'disease', 'stations', 'is_active', 'mode')
         }),
         ('Configurações de Alerta', {
             'fields': ('evaluation_period', 'require_continuous_reports', 'alert_threshold', 'alert_message', 'min_positive_reports')

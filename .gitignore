@@ -24,9 +24,12 @@ docker-compose.override.yml
 # Credenciais de ambiente local. NUNCA versionar.
 Docs/CREDENCIAIS-LOCAIS.md
 *.credenciais.md
-# Documentação interna da equipe, mantida fora do repositório. Exceção: o guia de
-# atualização da produção, que precisa chegar ao servidor pelo git pull.
+# Documentação interna da equipe, mantida fora do repositório. Exceções: o guia de
+# atualização da produção, que precisa chegar ao servidor pelo git pull, a lista
+# de sugestões e melhorias e o histórico de implementações.
 Docs/*
 !Docs/atualizacao-producao.md
+!Docs/sugestoes-e-melhorias.md
+!Docs/historico-de-implementacoes.md
 # Metadados do Finder (macOS)
 .DS_Store

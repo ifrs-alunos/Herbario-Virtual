@@ -27,6 +27,7 @@
                 <th scope="col">Threshold</th>
                 <th scope="col">Estações</th>
                 <th scope="col">Ativo</th>
+                <th scope="col">Modo</th>
                 <th scope="col">Ações</th>
             </tr>
             </thead>
@@ -55,6 +56,13 @@
                             <span class="badge badge-success">Ativo</span>
                         {% else %}
                             <span class="badge badge-danger">Inativo</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if mathmodel.is_test %}
+                            <span class="badge badge-warning" title="Calcula e registra, mas não envia alertas">Teste</span>
+                        {% else %}
+                            <span class="badge badge-primary">Produção</span>
                         {% endif %}
                     </td>
                     <td>

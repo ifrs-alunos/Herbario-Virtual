@@ -677,6 +677,26 @@ def send_telegram_message(chat_id, text, parse_mode="Markdown"):
     return False, response.status_code
 
 
+def broadcast_alert_to(message, users, parse_mode="Markdown"):
+    """Envia `message` a cada um de `users` e devolve a lista dos que receberam"""
+
+    recebeu = []
+
+    for usuario in users:
+        ok, status = send_telegram_message(usuario.chat_id, message, parse_mode)
+
+        if ok:
+            recebeu.append(usuario)
+            usuario.last_alert_sent = timezone.now()
+            usuario.save(update_fields=['last_alert_sent'])
+        elif status == 403:
+            # 403 = o usuário bloqueou o bot. Insistir só gera erro a cada alerta.
+            usuario.is_active = False
+            usuario.save(update_fields=['is_active'])
+
+    return recebeu
+
+
 def broadcast_alert(message, users=None, parse_mode="Markdown"):
     """Envia `message` a todos que devem receber alertas.
 
@@ -687,18 +707,5 @@ def broadcast_alert(message, users=None, parse_mode="Markdown"):
         users = TelegramUser.objects.receiving_alerts()
 
     users = list(users)
-    enviados = 0
 
-    for usuario in users:
-        ok, status = send_telegram_message(usuario.chat_id, message, parse_mode)
-
-        if ok:
-            enviados += 1
-            usuario.last_alert_sent = timezone.now()
-            usuario.save(update_fields=['last_alert_sent'])
-        elif status == 403:
-            # 403 = o usuário bloqueou o bot. Insistir só gera erro a cada alerta.
-            usuario.is_active = False
-            usuario.save(update_fields=['is_active'])
-
-    return enviados, len(users)
+    return len(broadcast_alert_to(message, users, parse_mode)), len(users)

@@ -8,8 +8,32 @@ import asyncio
 
 logger = logging.getLogger(__name__)
 
+# Um alerta automático não se repete dentro deste intervalo: nem do mesmo modelo
+# e estação (MathModel.trigger_alert), nem da mesma doença para o mesmo usuário
+# (MathModel._send_telegram_direct).
+ALERT_COOLDOWN = timedelta(hours=6)
+
+
 class MathModel(BaseModel):
+
+    class Mode(models.TextChoices):
+        # Produção: o alerta vai para os usuários pelo Telegram.
+        PRODUCTION = 'production', 'Produção'
+        # Teste: o modelo calcula e registra tudo — resultados, acumulado e os
+        # alertas que teria disparado (AlertHistory com origem "teste") —, mas não
+        # envia nada a ninguém. Serve para comparar modelos com dados reais.
+        TEST = 'test', 'Teste'
+
     name = models.CharField("Nome do modelo matemático", max_length=100, blank=False)
+    mode = models.CharField(
+        "Modo",
+        max_length=20,
+        choices=Mode.choices,
+        default=Mode.PRODUCTION,
+        db_index=True,
+        help_text="Produção: envia os alertas aos usuários. Teste: só calcula e registra os alertas que "
+                  "teria enviado, para comparar modelos sem incomodar ninguém.",
+    )
     source_code = models.TextField(max_length=1000)
     disease = models.ForeignKey('disease.Disease', verbose_name="Doença", on_delete=models.PROTECT, null=True, blank=True)
     stations = models.ManyToManyField('alerts.Station', verbose_name="Estações associadas", blank=True)
@@ -32,6 +56,17 @@ class MathModel(BaseModel):
 
     def __str__(self):
         return f"{self.name}"
+
+    @property
+    def is_test(self):
+        return self.mode == self.Mode.TEST
+
+    @property
+    def alert_origin(self):
+        """Origem dos alertas automáticos deste modelo no AlertHistory"""
+        from alerts.models.alert_history import AlertHistory
+
+        return AlertHistory.Origin.TEST if self.is_test else AlertHistory.Origin.AUTOMATIC
 
     def get_constants_dict(self):
         constants = self.constant_set.all()
@@ -133,23 +168,10 @@ class MathModel(BaseModel):
                 condition_window.save()
             
             current_data = report.get_sensor_data()
-            raw_value = self.evaluate_with_data(current_data)
-
-            # Peso pelo intervalo de envio da estação (Station.report_interval_minutes).
-            #
-            # Cada relatório representa o tempo desde o relatório anterior. Sem peso,
-            # uma estação que envia a cada 10 min soma 6 valores por hora e uma que
-            # envia a cada hora soma 1, e o mesmo alert_threshold (um por modelo,
-            # para todas as estações dele) significa coisas diferentes. Com o
-            # intervalo preenchido, soma-se `valor × intervalo / 60`: o acumulado
-            # passa a ser "por hora" em qualquer estação. Ex.: intervalo de 30 min
-            # soma metade do valor; de 60 min, o valor inteiro.
-            #
-            # Intervalo vazio: peso 1, ou seja, soma o valor inteiro a cada relatório
-            # (comportamento anterior ao campo). O MathModelResult.value continua
-            # guardando o valor sem peso; só o acumulado usa o peso.
-            current_value = raw_value * station.accumulation_weight
-            print(f"🧮 Valor calculado: {raw_value:.3f} (peso {station.accumulation_weight:.3f} -> {current_value:.3f})")
+            # Cada relatório soma ao acumulado o valor inteiro da fórmula, qualquer
+            # que seja a frequência de envio da estação.
+            current_value = self.evaluate_with_data(current_data)
+            print(f"🧮 Valor calculado: {current_value:.3f}")
             
             if condition_window.is_accumulation_active:
                 print("📈 Acumulação já está ativa")
@@ -179,7 +201,7 @@ class MathModel(BaseModel):
             result = MathModelResult.objects.create(
                 mathmodel=self,
                 station=station,
-                value=raw_value,
+                value=current_value,
                 accumulated_value=condition_window.current_accumulated_value,
                 date=report.time,
                 is_alert_triggered=False
@@ -375,19 +397,23 @@ class MathModel(BaseModel):
           próximo relatório tenta de novo.
         - Ninguém no raio da estação: o alerta fica registrado (com "Enviado a 0
           de 0") e o acumulado é zerado, como num envio normal — não é um erro.
+        - Modelo em teste (mode=TEST): o alerta é registrado com origem "teste" e
+          nada é enviado. O resto segue igual, para que o histórico mostre
+          exatamente os alertas que o modelo teria disparado em produção.
 
         Quem zera o acumulado depois de um alerta criado é _trigger_alert_from_window.
         """
         from alerts.models.alert_history import AlertHistory
 
         try:
-            # Só alertas automáticos contam: um alerta manual enviado pelo
-            # painel não impede o automático do mesmo modelo e estação
+            # Só os alertas da mesma origem contam: um alerta manual enviado pelo
+            # painel não impede o automático do mesmo modelo e estação, e os de
+            # um modelo em teste só barram os dele mesmo
             alerta_recente = AlertHistory.objects.filter(
                 math_model=self,
                 station=station,
-                origin=AlertHistory.Origin.AUTOMATIC,
-                timestamp__gte=timezone.now() - timedelta(hours=6)
+                origin=self.alert_origin,
+                timestamp__gte=timezone.now() - ALERT_COOLDOWN
             ).exists()
 
             if alerta_recente:
@@ -423,7 +449,7 @@ class MathModel(BaseModel):
             alerta = AlertHistory.objects.create(
                 math_model=self,
                 station=station,
-                origin=AlertHistory.Origin.AUTOMATIC,
+                origin=self.alert_origin,
                 details=f"Valor acumulado: {accumulated_value:.2f} | Modelo: {self.name}",
                 # alert_value é obrigatório no banco: sem ele a gravação falhava
                 # e o alerta automático nunca chegava ao envio pelo Telegram
@@ -432,10 +458,17 @@ class MathModel(BaseModel):
                 alert_message=alert_message
             )
 
+            if self.is_test:
+                alerta.details += " | Modelo em teste: não enviado"
+                alerta.save(update_fields=['details'])
+                print(f"🧪 Alerta de teste registrado: {disease_name} - {accumulated_value:.3f} (não enviado)")
+                return alerta
+
             try:
-                enviados, total = self._send_telegram_direct(
+                enviados, total, ja_avisados = self._send_telegram_direct(
                     station, accumulated_value, current_data, alert_message,
                     condition_window, disease_name, disease_description,
+                    alerta=alerta,
                 )
             except Exception:
                 alerta.delete()
@@ -449,6 +482,11 @@ class MathModel(BaseModel):
                 return None
 
             alerta.details += f" | Enviado a {enviados} de {total} usuário(s)"
+            if ja_avisados:
+                alerta.details += (
+                    f" | {ja_avisados} já avisado(s) desta doença nas últimas "
+                    f"{int(ALERT_COOLDOWN.total_seconds() // 3600)} h"
+                )
             alerta.save(update_fields=['details'])
 
             print(f"✅ Alerta criado: {disease_name} - {accumulated_value:.3f} - enviado a {enviados}/{total}")
@@ -460,19 +498,51 @@ class MathModel(BaseModel):
             traceback.print_exc()
             return None
 
-    def _send_telegram_direct(self, station, accumulated_value, current_data, alert_message, condition_window=None, disease_name=None, disease_description=None):
+    def recently_alerted_users(self):
+        """TelegramUsers que já receberam um alerta automático desta doença nas
+        últimas 6 horas, de qualquer modelo ou estação.
+
+        Com vários modelos da mesma doença em produção, ou uma pessoa com pontos
+        perto de duas estações, sem isto ela receberia um alerta de cada.
+        Modelo sem doença: vale só para os alertas dele mesmo.
+        """
+        from alerts.models.alert_history import AlertHistory
+        from telegram_bot.models import TelegramUser
+
+        recentes = AlertHistory.objects.filter(
+            origin=AlertHistory.Origin.AUTOMATIC,
+            timestamp__gte=timezone.now() - ALERT_COOLDOWN,
+        )
+        if self.disease_id:
+            recentes = recentes.filter(math_model__disease_id=self.disease_id)
+        else:
+            recentes = recentes.filter(math_model=self)
+
+        return TelegramUser.objects.filter(received_alerts__in=recentes).distinct()
+
+    def _send_telegram_direct(self, station, accumulated_value, current_data, alert_message, condition_window=None, disease_name=None, disease_description=None, alerta=None):
         """Envia o alerta pelo Telegram a quem tem ponto de interesse no raio da estação.
 
-        Retorna (enviados, total). Erros sobem para trigger_alert, que desfaz o registro.
+        Quem já recebeu um alerta desta doença nas últimas 6 horas fica de fora
+        (ver recently_alerted_users). Quem recebeu fica gravado em
+        alerta.recipients.
+
+        Retorna (enviados, total, ja_avisados): total não conta os já avisados.
+        Erros sobem para trigger_alert, que desfaz o registro.
         """
         from alerts.recipients import telegram_users_near
-        from telegram_bot.services import broadcast_alert, escape_md
+        from telegram_bot.services import broadcast_alert_to, escape_md
 
-        usuarios = telegram_users_near([station])
+        no_raio = telegram_users_near([station])
+        usuarios = no_raio.exclude(pk__in=self.recently_alerted_users().values('pk'))
+        ja_avisados = no_raio.count() - usuarios.count()
 
         if not usuarios.exists():
-            print("Nenhum usuário com ponto de interesse no raio da estação")
-            return 0, 0
+            if ja_avisados:
+                print(f"Todos os {ja_avisados} usuário(s) no raio já foram avisados desta doença")
+            else:
+                print("Nenhum usuário com ponto de interesse no raio da estação")
+            return 0, 0, ja_avisados
 
         temp = current_data.get('t', 0) or 0
         humidity = current_data.get('rh', 0) or 0
@@ -493,10 +563,14 @@ class MathModel(BaseModel):
             f"\n💬 *Recomendação:*\n{alert_message}"
         )
 
-        enviados, total = broadcast_alert(full_message, usuarios)
+        usuarios = list(usuarios)
+        recebeu = broadcast_alert_to(full_message, usuarios)
 
-        print(f"Alertas enviados: {enviados}/{total}")
-        return enviados, total
+        if alerta is not None and recebeu:
+            alerta.recipients.add(*recebeu)
+
+        print(f"Alertas enviados: {len(recebeu)}/{len(usuarios)}")
+        return len(recebeu), len(usuarios), ja_avisados
 
     def recalculate_all_windows(self, station=None):
         from alerts.models.tempo_de_analise import AnalysisWindow
@@ -547,7 +621,7 @@ class MathModel(BaseModel):
             alerta_existente = AlertHistory.objects.filter(
                 math_model=self,
                 station=resultado.station,
-                origin=AlertHistory.Origin.AUTOMATIC,
+                origin=self.alert_origin,
                 calculated_value=resultado.accumulated_value,
                 timestamp__date=resultado.date.date()
             ).exists()

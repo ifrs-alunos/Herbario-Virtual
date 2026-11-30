@@ -1,0 +1,120 @@
+# Histórico de implementações
+
+Registro do que foi implementado no Labfito, da mais recente para a mais antiga: o que mudou, por quê, onde está no
+código e como foi verificado. Complementa os outros documentos desta pasta:
+
+- [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md): o que foi proposto e a situação de cada item;
+- [atualizacao-producao.md](atualizacao-producao.md): o que cada versão exige no servidor.
+
+## Como manter este documento
+
+Cada implementação ganha uma entrada no topo, no mesmo commit que a introduz: data, commit (ou "commit seguinte a
+`<hash>`" quando ainda não existe), o que mudou para quem usa, onde está no código, migrações e testes. Decisões
+tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
+
+---
+
+## 30/11/2026: modo de teste dos modelos e simulação sobre o histórico
+
+Itens 1 e 2 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md). Objetivo: poder rodar vários modelos ao mesmo
+tempo sobre os dados das estações e compará-los sem incomodar os usuários.
+
+**Modo de teste**
+
+- Campo **Modo** no modelo matemático (`MathModel.mode`): Produção ou Teste. No painel (lista e formulário dos modelos)
+  e no admin. Modelos existentes ficam em Produção.
+- Em teste, `MathModel.trigger_alert` grava o alerta no histórico com a origem nova `AlertHistory.Origin.TEST` ("Teste
+  (não enviado)") e não envia nada. Limite, regra das 6 horas (contada separadamente por origem) e zerar o acumulado
+  depois do alerta funcionam como em produção.
+- O alerta manual do painel só oferece e só aceita modelos em produção (`ManualAlertView`).
+
+**Um alerta por doença por usuário**
+
+- `AlertHistory.recipients` grava quem recebeu cada alerta automático.
+- `MathModel.recently_alerted_users` devolve quem recebeu um alerta automático da mesma doença nas últimas 6 horas, de
+  qualquer modelo ou estação; `_send_telegram_direct` tira essas pessoas do envio. Os detalhes do alerta registram
+  quantas foram poupadas.
+- O intervalo de 6 horas virou a constante `ALERT_COOLDOWN` em [math_model.py](../alerts/models/math_model.py).
+- `telegram_bot.services.broadcast_alert_to` envia e devolve a lista de quem recebeu; `broadcast_alert` continua com a
+  mesma assinatura.
+
+**Simulação**
+
+- Comando [simular_modelo](../alerts/management/commands/simular_modelo.py): roda um modelo sobre os relatórios
+  gravados (por estação e período, com CSV opcional) e mostra os alertas que ele teria disparado.
+- Roda numa transação desfeita no fim, sobre uma cópia temporária do modelo em modo de teste, com o relógio parado na
+  hora de cada relatório (`freezegun`) e o envio pelo Telegram bloqueado. O modelo original e o processamento normal
+  das estações não são afetados.
+- O processamento de um modelo para um relatório foi extraído para `Report.processar_modelo`
+  ([report.py](../alerts/models/report.py)), usado pelo fluxo normal e pela simulação, para que os dois nunca divirjam.
+
+**Encontrado no caminho**
+
+- Um requisito não atendido **não** zera o acumulado no fluxo real: `Report.processar_modelo` pula o modelo antes de
+  `process_accumulation`, que é quem zeraria. A documentação dizia o contrário. O comportamento ficou como está, para
+  decisão dos pesquisadores (item 10 das sugestões).
+- Os comandos `recriar_janelas` e `testar_alertas` reprocessam pelo caminho normal e podem enviar alertas reais (item 9).
+- Quatro campos do modelo matemático não têm efeito: `evaluation_period`, `require_continuous_reports`,
+  `min_positive_reports` e `accumulation_start_hours` (item 11).
+
+**Migração:** `alerts/0007_mathmodel_mode_alerthistory_test_recipients`. Só adiciona campos e a tabela de
+destinatários.
+
+**Testes:** [test_modelos_em_teste.py](../alerts/tests/test_modelos_em_teste.py), 15 testes: modo de teste, regra das
+6 horas em teste, teste não barra produção, alerta manual sem modelos em teste, um alerta por doença, destinatários
+gravados, simulação (alertas certos, nada gravado nem enviado, acumulado do original intacto, período, CSV).
+
+## 30/11/2026: remoção do intervalo de envio das estações
+
+- Saíram o campo **Intervalo de envio (minutos)** da estação (`Station.report_interval_minutes`) e o peso
+  `Station.accumulation_weight`, criados no `6aba75c`. `MathModel.process_accumulation` voltou a somar o valor inteiro
+  de cada relatório, como antes.
+- Decisão da equipe: não exigir que se cadastre a frequência de envio de cada estação. O campo nunca foi preenchido,
+  então nenhum acumulado mudou.
+- Consequência conhecida: estações que enviam com mais frequência acumulam mais rápido (problema 12 de
+  `alertas-automaticos.md`, documento interno, reaberto).
+- **Migração:** `alerts/0006_remove_station_report_interval_minutes` (remove a coluna, sempre vazia). A `0005` foi
+  mantida porque já estava na `master`.
+- **Testes:** os três testes do intervalo deram lugar a `test_cada_relatorio_soma_o_valor_inteiro`.
+
+## 30/11/2026: guia de atualização da produção (`669a541`)
+
+- [atualizacao-producao.md](atualizacao-producao.md): procedimento de deploy manual (backup, `git pull`, `.env`,
+  containers, migrações, conferência, como desfazer) e a lista do que cada versão pendente exige no servidor.
+- Regra: toda mudança que exige algo no servidor entra no guia no mesmo commit.
+- O `.gitignore` continua deixando `Docs/` fora do repositório, com exceção dos documentos que precisam ser
+  compartilhados: este, o guia e as sugestões.
+
+## 30/11/2026: alertas por ponto de interesse, estados da doença, correções do bot e WhatsApp (`6aba75c`)
+
+**Alertas**
+
+- Automáticos e manuais só chegam a quem tem ponto de interesse com a estação no raio
+  ([recipients.py](../alerts/recipients.py)). O alerta manual pode ir para todas as estações.
+- O histórico registra a origem (automático ou manual): migração `alerts/0004`. O alerta manual não bloqueia mais o
+  automático.
+
+**Estados da doença e imagens de treino**
+
+- Os estados de cada doença viraram cadastro próprio (`DiseaseState`, migração `disease/0006`), e a imagem de treino
+  aprovada aponta para ele (`telegram_bot/0009`).
+- Aprovar uma imagem move o arquivo para `media-ia/training/approved/<planta>/<doenca>/<estado>/`. O comando
+  `organize_approved_photos` reorganiza as já aprovadas.
+
+**Bot do Telegram**
+
+- Mensagens com Markdown inválido (um `_` sem par no nome de uma estação ou no texto do alerta manual) eram recusadas
+  pelo Telegram, e o alerta não chegava a ninguém. Agora os nomes são escapados e, se o Telegram recusar a formatação, o
+  envio é refeito em texto simples (`send_telegram_message`).
+- Se o bot parava de ouvir mensagens (sem rede ao iniciar, token recusado), o processo continuava vivo sem fazer nada e
+  o Docker não o reiniciava. Agora o processo encerra com erro e o Docker o reinicia ([manage_bot.py](../manage_bot.py)).
+  Sem token, o serviço fica parado avisando no log.
+- O `/stop` numa conversa sem vínculo dizia "sua conta continua vinculada". Agora explica como vincular.
+- Verificado de ponta a ponta com o bot de teste: comandos, envio de fotos para treino (com descrição) e teste, e
+  aprovação no painel.
+
+**WhatsApp**
+
+- App desligado (fora do `INSTALLED_APPS` e das URLs) **sem apagar código nem dados**. A migração `accounts/0010` só dá
+  `DEFAULT false` às colunas `whatsapp_*` do perfil (sem isso, criar perfil falhava) e passa para o banco a regra de
+  exclusão das tabelas do app, igual à dos modelos. Como reativar está em `whatsapp_messages/__init__.py`.

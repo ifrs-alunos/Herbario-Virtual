@@ -14,6 +14,8 @@ class AlertHistory(BaseModel):
     class Origin(models.TextChoices):
         AUTOMATIC = 'automatic', 'Automático'
         MANUAL = 'manual', 'Manual'
+        # Alerta que um modelo em modo de teste teria disparado. Não foi enviado.
+        TEST = 'test', 'Teste (não enviado)'
 
     math_model = models.ForeignKey(
         'MathModel',
@@ -35,7 +37,16 @@ class AlertHistory(BaseModel):
         choices=Origin.choices,
         default=Origin.AUTOMATIC,
         db_index=True,
-        help_text="Automático: disparado por um modelo matemático. Manual: enviado pelo painel.",
+        help_text="Automático: disparado por um modelo matemático. Manual: enviado pelo painel. "
+                  "Teste: o que um modelo em modo de teste teria disparado, sem envio.",
+    )
+    # Quem recebeu de fato o alerta automático. É o que impede a mesma pessoa de
+    # receber dois alertas da mesma doença em 6 horas (MathModel.recently_alerted_users).
+    recipients = models.ManyToManyField(
+        'telegram_bot.TelegramUser',
+        blank=True,
+        related_name='received_alerts',
+        verbose_name="Destinatários",
     )
     alert_time = models.DateTimeField("Data/Hora do Alerta", default=timezone.now)
     alert_value = models.FloatField("Valor do Alerta")

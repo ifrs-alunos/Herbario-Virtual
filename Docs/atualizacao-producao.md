@@ -167,7 +167,7 @@ Mudanças já na `master` que ainda não foram implantadas, da mais antiga para 
 
 - Alertas automáticos e manuais só chegam a quem tem **ponto de interesse** com a estação dentro do raio. Quem não tem
   ponto não recebe nenhum alerta. O alerta manual ganhou a opção **Todas as estações**.
-- O histórico de alertas separa automáticos de manuais. A estação ganhou o campo **Intervalo de envio (minutos)**.
+- O histórico de alertas separa automáticos de manuais.
 - Os estados de cada doença (saudável, doente...) viram um cadastro próprio, e a aprovação de imagens de treino no
   painel escolhe doença e estado. A imagem aprovada vai para `media-ia/training/approved/<planta>/<doenca>/<estado>/`.
 - A tela **Dados pessoais** mostra a situação do vínculo com o Telegram.
@@ -179,7 +179,7 @@ Mudanças já na `master` que ainda não foram implantadas, da mais antiga para 
 | Migração | O que faz |
 |---|---|
 | `alerts/0004_alerthistory_origin` | Cria a origem do histórico e marca como manuais os alertas cujo `details` começa com "Alerta manual" |
-| `alerts/0005_station_interval_alerthistory_all_stations` | Cria o intervalo de envio da estação (vazio em todas) e permite histórico sem estação |
+| `alerts/0005_station_interval_alerthistory_all_stations` | Permite histórico sem estação. Também cria o intervalo de envio da estação, que a `alerts/0006` da entrada seguinte remove |
 | `disease/0006_diseasestate` | Cria o cadastro de estados e copia para ele os estados que cada doença já tinha |
 | `telegram_bot/0009_telegramphoto_disease_state_fk` | Liga as imagens já aprovadas ao estado correspondente (criado se faltar) |
 | `accounts/0010_desativa_whatsapp` | Tira os campos `whatsapp_*` do modelo do perfil sem apagar colunas nem tabelas: dá `DEFAULT false` às colunas e passa para o banco a regra de exclusão das tabelas do WhatsApp |
@@ -208,8 +208,60 @@ fica no repositório)
 
 - Avisar os usuários de que precisam cadastrar um ponto de interesse para continuar recebendo alertas.
 - Conferir as coordenadas das estações: estação sem coordenadas, ou em 0,0, não alcança ninguém.
-- Conferir os tipos de sensor cadastrados e cadastrar o intervalo de envio de cada estação, depois do aval dos
-  pesquisadores.
+- Conferir os tipos de sensor cadastrados.
+
+### Commit seguinte a `669a541`: remoção do intervalo de envio das estações
+
+**O que muda para quem usa**
+
+- A estação não tem mais o campo **Intervalo de envio (minutos)**, no painel nem no admin.
+- O acumulado dos modelos volta a somar o valor inteiro de cada relatório, sem ponderar pela frequência de envio da
+  estação. É o comportamento de antes do `6aba75c`; como o campo nunca foi preenchido, os alertas não mudam.
+
+**Migrações**
+
+| Migração | O que faz |
+|---|---|
+| `alerts/0006_remove_station_report_interval_minutes` | Remove a coluna do intervalo de envio, criada pela `0005` e sempre vazia |
+
+Implantada junto com o `6aba75c`, a `0005` cria a coluna e a `0006` a remove em seguida, no mesmo `migrate`. Nada a
+fazer além do procedimento padrão.
+
+**Conferências**
+
+- Painel → **Alertas → Estações**: o formulário de uma estação abre e salva sem o campo de intervalo.
+
+### Modo de teste dos modelos e simulação sobre o histórico
+
+Itens 1 e 2 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md).
+
+**O que muda para quem usa**
+
+- Cada modelo matemático ganha o campo **Modo**: Produção (envia os alertas, como hoje) ou Teste (só calcula e registra
+  no histórico, com a origem "Teste (não enviado)"). Todos os modelos existentes ficam em **Produção**.
+- Quem já recebeu um alerta automático de uma doença nas últimas 6 horas não recebe outro da mesma doença, de nenhum
+  modelo ou estação. O histórico passa a gravar quem recebeu cada alerta.
+- O alerta manual só oferece modelos em produção.
+- Comando novo `simular_modelo`, que roda um modelo sobre os relatórios gravados sem gravar nem enviar nada.
+
+**Migrações**
+
+| Migração | O que faz |
+|---|---|
+| `alerts/0007_mathmodel_mode_alerthistory_test_recipients` | Cria o modo do modelo (todos em produção), a tabela de destinatários de cada alerta e a origem "Teste" no histórico. Não altera nem apaga dados |
+
+**Passos específicos**
+
+Nenhum além do procedimento padrão.
+
+**Conferências**
+
+- Painel → **Alertas → Modelos Matemáticos**: a coluna Modo mostra todos em Produção.
+- `docker compose exec labfito python manage.py simular_modelo <id>` com o id de um modelo em produção: mostra os
+  alertas do período e termina com "Nada foi gravado no banco nem enviado pelo Telegram." A simulação de um período
+  longo pode demorar alguns minutos e não interfere no processamento das estações.
+- **Não usar** os comandos `recriar_janelas` e `testar_alertas` em produção: eles podem enviar alertas reais (item 9
+  das sugestões).
 
 ## Histórico de implantações
 

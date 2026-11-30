@@ -48,7 +48,7 @@ class MathModelForm(forms.ModelForm):
         fields = [
             'name', 'constants', 'source_code', 'disease', 'stations',
             'alert_threshold', 'alert_message', 'evaluation_period',
-            'min_positive_reports', 'is_active', 'requirements'
+            'min_positive_reports', 'is_active', 'mode', 'requirements'
         ]
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control'}),
@@ -58,4 +58,5 @@ class MathModelForm(forms.ModelForm):
             'evaluation_period': forms.NumberInput(attrs={'class': 'form-control'}),
             'min_positive_reports': forms.NumberInput(attrs={'class': 'form-control'}),
             'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+            'mode': forms.Select(attrs={'class': 'form-control'}),
         }

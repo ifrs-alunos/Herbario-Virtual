@@ -108,32 +108,15 @@ class AlertasAutomaticosTests(TestCase):
         self.assertEqual(MathModelResult.objects.filter(mathmodel=self.modelo).count(), 3)
         self.assertAlmostEqual(self.janela().current_accumulated_value, 2.7)
 
-    # --- Intervalo de envio ------------------------------------------------------
-
-    def test_sem_intervalo_cada_relatorio_soma_o_valor_inteiro(self):
-        self.assertEqual(self.estacao.accumulation_weight, 1.0)
-
-        self.enviar_relatorio()
-
-        self.assertAlmostEqual(self.janela().current_accumulated_value, 0.9)
-
-    def test_intervalo_de_envio_pondera_o_acumulado(self):
-        Station.objects.filter(pk=self.estacao.pk).update(report_interval_minutes=30)
-
+    def test_cada_relatorio_soma_o_valor_inteiro(self):
         self.enviar_relatorio()
         self.enviar_relatorio()
 
-        # Dois relatórios de meia hora = uma hora de condições: 0,9 × 0,5 × 2
-        self.assertAlmostEqual(self.janela().current_accumulated_value, 0.9)
-        # O resultado guarda o valor sem peso
+        # Sem ponderar pela frequência de envio: 0,9 + 0,9
+        self.assertAlmostEqual(self.janela().current_accumulated_value, 1.8)
         self.assertEqual(
             [round(v, 3) for v in MathModelResult.objects.values_list('value', flat=True)], [0.9, 0.9],
         )
-
-    def test_peso_do_intervalo(self):
-        for minutos, peso in ((10, 1 / 6), (60, 1.0), (120, 2.0)):
-            self.estacao.report_interval_minutes = minutos
-            self.assertAlmostEqual(self.estacao.accumulation_weight, peso)
 
     # --- Disparo e envio ---------------------------------------------------------
 
