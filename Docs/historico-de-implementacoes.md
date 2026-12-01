@@ -14,7 +14,7 @@ tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
 
 ---
 
-## 30/11/2026: modelo da ferrugem de 6 h e aba "Simular dados" (commit seguinte a `eeb6cfd`)
+## 30/11/2026: modelo da ferrugem de 6 h e aba "Simular dados" (`8df569b`)
 
 **Modelo da ferrugem-asiática pela premissa das 6 horas.** Alerta quando a temperatura fica entre 17 e 25 °C e a
 umidade acima de 85 % durante 6 horas seguidas. Cadastrado pela migração `alerts/0010` em **duas versões, em modo de

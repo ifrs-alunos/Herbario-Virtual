@@ -365,7 +365,7 @@ CSS novo fica dentro do `map.html`, então não é preciso `collectstatic`.
 - Na simulação antes e depois de outras entradas (`simular_modelo`), relatórios com NaN já gravado podem mudar de
   resultado: antes o NaN entrava no cálculo, agora o relatório é ignorado pelo modelo. É esperado.
 
-### Commit seguinte a `eeb6cfd`: modelo da ferrugem de 6 h e simulação com CSV pelo painel
+### `8df569b`: modelo da ferrugem de 6 h e simulação com CSV pelo painel
 
 Ver [historico-de-implementacoes.md](historico-de-implementacoes.md).
 
