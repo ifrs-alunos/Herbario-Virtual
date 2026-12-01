@@ -14,7 +14,7 @@ tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
 
 ---
 
-## 30/11/2026: correção dos gráficos do mapa (commit seguinte a `f3be64d`)
+## 30/11/2026: correção dos gráficos do mapa (`ca38456`)
 
 Gráficos que não apareciam ou apareciam sem sentido em produção. Os problemas foram reproduzidos com dados de teste
 antes da correção; o funcionamento completo está em [graficos.md](graficos.md).

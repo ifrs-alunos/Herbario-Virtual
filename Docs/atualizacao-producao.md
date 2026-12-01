@@ -339,7 +339,7 @@ O `simular_modelo` chega no mesmo deploy que a mudança do cálculo. Para ter o 
   contagens e a configuração de cada modelo. Guarde a saída: ela será a referência para a
   [migração para uma VM nova](migracao-nova-vm.md).
 
-### Commit seguinte a `f3be64d`: correção dos gráficos do mapa
+### `ca38456`: correção dos gráficos do mapa
 
 Ver [graficos.md](graficos.md).
 
