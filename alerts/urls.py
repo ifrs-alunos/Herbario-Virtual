@@ -11,7 +11,7 @@ from .views import (
     get_station,
     get_station_sensors_data,
     get_station_mathmodel_color,
-    get_mathmodels,
+    get_station_mathmodels,
 )
 from .views import mathmodel
 
@@ -33,7 +33,13 @@ urlpatterns = [
         get_sensor_data,
         name="get_sensor_data",
     ),
-    path("get/mathmodels/<str:date_filter>", get_mathmodels, name="get_mathmodels"),
+    # Modelos de uma estação. Antes era get/mathmodels/<filtro>, com todos os modelos
+    # e as estações misturadas (ver Docs/graficos.md).
+    path(
+        "get/station/<str:station_id>/mathmodels/<str:date_filter>",
+        get_station_mathmodels,
+        name="get_station_mathmodels",
+    ),
     path(
         "baixar/dados/estacao/<str:station_id>",
         download_data_station,

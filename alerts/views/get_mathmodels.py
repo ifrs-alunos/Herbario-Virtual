@@ -1,93 +1,25 @@
-from django.db.models import FloatField, Avg
-from django.db.models.functions import Cast, TruncMonth, TruncDay
+"""Séries dos modelos matemáticos de uma estação, para a aba "Modelo matemático" do mapa.
+
+Regras em alerts/charts.py e Docs/graficos.md.
+"""
+
 from django.http import JsonResponse
-from django.utils import timezone
 
-from django.utils.timezone import localtime
-
-from alerts.models import MathModel
+from alerts.charts import InvalidPeriod, models_series
+from alerts.models import Station
 
 
-def get_mathmodels(request, date_filter):
-    date = date_filter
-    mathmodels = MathModel.objects.all()
-    mathmodels_response = {}
-    for mathmodel in mathmodels:
-        mathmodels_response[mathmodel.id] = {}
-        data_x = []
-        data_y = []
-        if mathmodel.mathmodelresult_set.all():
-            last_mathmodel_result_date = localtime(mathmodel.mathmodelresult_set.all().last().date)
+def get_station_mathmodels(request, station_id, date_filter):
+    """Uma série por modelo ativo e em produção da estação, só com os resultados dela.
 
-            if date == "day":
-                results = (
-                    mathmodel.mathmodelresult_set.all()
-                    .filter(
-                        date__day=last_mathmodel_result_date.day,
-                        date__year=last_mathmodel_result_date.year,
-                        date__month=last_mathmodel_result_date.month,
-                    )
-                    .values("date", "value")
-                )
-                data_x = [localtime(x["date"]) for x in results]
-                data_y = [x["value"] for x in results]
+    Antes a aba mostrava todos os modelos do sistema, com os resultados de todas
+    as estações misturados numa linha só.
+    """
+    station = Station.objects.filter(id=station_id).first()
+    if station is None:
+        return JsonResponse({"models": [], "error": "Estação não encontrada"}, status=404)
 
-            elif date == "week":
-                end_week = last_mathmodel_result_date
-                start_week = end_week - timezone.timedelta(7)
-                results = (
-                    mathmodel.mathmodelresult_set.all()
-                    .filter(date__range=[start_week, end_week])
-                    .values("date", "value")
-                    .annotate(value_float=Cast("value", output_field=FloatField()))
-                    .annotate(day=TruncDay("date"))
-                    .values("day")
-                    .annotate(avg_value=Avg("value_float"))
-                    .order_by("day")
-                )
-                data_x = [localtime(x["day"]) for x in results]
-                data_y = [x["avg_value"] for x in results]
-
-            elif date == "month":
-                results = (
-                    mathmodel.mathmodelresult_set.all()
-                    .filter(date__year=last_mathmodel_result_date.year)
-                    .filter(date__month=last_mathmodel_result_date.month)
-                    .annotate(value_float=Cast("value", output_field=FloatField()))
-                    .annotate(day=TruncDay("date"))
-                    .values("day")
-                    .annotate(avg_value=Avg("value_float"))
-                    .order_by("day")
-                )
-                data_x = [localtime(x["day"]) for x in results]
-                data_y = [x["avg_value"] for x in results]
-
-            elif date == "year":
-                results = (
-                    mathmodel.mathmodelresult_set.all()
-                    .filter(date__year=last_mathmodel_result_date.year)
-                    .annotate(value_float=Cast("value", output_field=FloatField()))
-                    .annotate(month=TruncMonth("date"))
-                    .values("month")
-                    .annotate(avg_value=Avg("value_float"))
-                    .order_by("month")
-                )
-                data_x = [localtime(x["month"]) for x in results]
-                data_y = [x["avg_value"] for x in results]
-
-            elif date == "all":
-                results = mathmodel.mathmodelresult_set.all().values("date", "value")
-
-                data_x = [localtime(x["date"]) for x in results]
-                data_y = [x["value"] for x in results]
-            else:
-                data_x = []
-                data_y = []
-                
-            mathmodels_response[mathmodel.id] = {
-                "name": mathmodel.name,
-                "x": data_x,
-                "y": data_y,
-            }
-
-    return JsonResponse(mathmodels_response)
+    try:
+        return JsonResponse(models_series(station, date_filter))
+    except InvalidPeriod as e:
+        return JsonResponse({"models": [], "error": str(e)}, status=400)

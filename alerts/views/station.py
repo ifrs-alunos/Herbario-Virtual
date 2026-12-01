@@ -1,61 +1,80 @@
+"""Rotas da estação usadas pelo mapa (alerts/templates/map.html). Ver Docs/graficos.md."""
+
 from django.http import JsonResponse
 from django.utils.timezone import localtime
 
-from alerts.models import Station
+from alerts.charts import (
+    chart_models, first_valid_reading_time, last_valid_reading, model_results, unit_for,
+)
+from alerts.models import MathModel, Station
+
+
+def _station_or_404(station_id):
+    return Station.objects.filter(id=station_id).first()
 
 
 def get_station(request, station_id):
-    station = Station.objects.get(id=station_id)
+    """Dados da janela da estação: sensores (botões do gráfico) e desde quando há dados"""
+    station = _station_or_404(station_id)
+    if station is None:
+        return JsonResponse({"error": "Estação não encontrada"}, status=404)
 
-    if not station:
-        return JsonResponse({"error": "Station not found"}, status=404)
+    desde = first_valid_reading_time(station)
 
-    sensors = station.sensor_set.all()
+    sensores = {}
+    for sensor in station.sensor_set.select_related('type').order_by('name', 'id'):
+        sensores[sensor.id] = sensor.name
 
-    dict_station = {
-        "station": station_id,
+    return JsonResponse({
+        "station": station.id,
         "station_id": station.station_id,
-        "sensors": {},
-    }
-    for sensor in sensors:
-        dict_station["sensors"][sensor.id] = sensor.name
-
-    return JsonResponse(dict_station)
+        "alias": station.alias,
+        "lat": station.lat_coordinate,
+        "lon": station.lon_coordinate,
+        "description": station.description or "",
+        "data_since": localtime(desde).strftime("%d/%m/%Y %H:%M") if desde else None,
+        # Formato de antes ({id: nome}), mantido para não quebrar quem já o lê
+        "sensors": sensores,
+        "sensor_units": {
+            sensor.id: unit_for(sensor.type.metric)
+            for sensor in station.sensor_set.select_related('type')
+        },
+        "models": [{"id": m.id, "name": m.name} for m in chart_models(station)],
+    })
 
 
 def get_station_sensors_data(request, station_id):
-    station = Station.objects.get(id=station_id)
-
-    if not station:
-        return JsonResponse({"error": "Station not found"}, status=404)
-
-    sensors = station.sensor_set.all()
+    """Balão do marcador: a última leitura válida de cada sensor"""
+    station = _station_or_404(station_id)
+    if station is None:
+        return JsonResponse({"error": "Estação não encontrada"}, status=404)
 
     dict_sensors = {}
-    for sensor in sensors:
-        last_report = sensor.reading_set.last()
-        if last_report:
+    for sensor in station.sensor_set.select_related('type').order_by('name', 'id'):
+        leitura = last_valid_reading(sensor)
+        if leitura:
             dict_sensors[sensor.id] = {
                 "sensor_name": sensor.name,
-                "last_report": last_report.value,
-                "sensor_metric": sensor.type.metric,
-                "updated": localtime(last_report.time).strftime(
-                    "%d/%m/%Y %H:%m"
-                ),
+                "last_report": leitura.value,
+                "sensor_metric": unit_for(sensor.type.metric),
+                # %M são os minutos (antes estava %m, o mês)
+                "updated": localtime(leitura.time).strftime("%d/%m/%Y %H:%M"),
             }
 
     return JsonResponse(dict_sensors)
 
 
 def get_station_mathmodel_color(request, station_id, mathmodel_id):
-    station = Station.objects.get(id=station_id)
-    if station:
-        return JsonResponse(
-            {
-                "result": station.mathmodel_set.get(id=mathmodel_id)
-                .mathmodelresult_set.last()
-                .value
-            }
-        )
+    """Último resultado do modelo nesta estação, para a cor do marcador.
 
-    return JsonResponse({"result": "Station not found"}, status=404)
+    `result` é None quando a estação não está ligada ao modelo ou ainda não tem
+    resultado; o mapa mantém então o marcador cinza.
+    """
+    station = _station_or_404(station_id)
+    if station is None:
+        return JsonResponse({"result": None, "error": "Estação não encontrada"}, status=404)
+
+    modelo = MathModel.objects.filter(id=mathmodel_id, stations=station).first()
+    ultimo = model_results(modelo, station).order_by('-date').first() if modelo else None
+
+    return JsonResponse({"result": ultimo.value if ultimo else None})

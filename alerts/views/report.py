@@ -93,6 +93,17 @@ class ReportView(View):
                     logger.warning(f"⚠️ Leitura inválida: {leitura}")
                     continue
 
+                # Valor que não é número (texto) é descartado antes de criar o sensor.
+                # NaN e infinito, que chegam quando o sensor falha (comum no DHT11),
+                # são GRAVADOS, por decisão da equipe (30/11/2026): registram que o
+                # sensor falhou naquele momento. Os gráficos e os modelos os ignoram na
+                # leitura (alerts/charts.py e Report.get_sensor_data). Ver Docs/graficos.md.
+                try:
+                    float(sensor_value)
+                except (TypeError, ValueError):
+                    logger.warning(f"⚠️ Leitura descartada, valor não numérico: {leitura}")
+                    continue
+
                 try:
                     tipo_sensor = TypeSensor.objects.get(name=sensor_name)
                     sensor = relatorio.station.sensor_set.get(type=tipo_sensor)

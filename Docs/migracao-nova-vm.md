@@ -80,6 +80,10 @@ cálculo imediato do modelo → alerta no Telegram). O que falta são dados e in
 | 8 | **Configuração do modelo da ferrugem aprovada pelos pesquisadores**: limite, constantes, requisitos e horas mínimas | O acumulado depende da frequência de envio de cada estação (problema 12 de `alertas-automaticos.md`, documento interno): o mesmo modelo alerta com cerca de 10 h de condições numa estação que envia a cada 10 min e com 31 h numa que envia de hora em hora. "Horas mínimas" dependem do Celery, que não funciona: o alerta só sai no relatório seguinte ao prazo | Levar aos pesquisadores; testar mudanças com o modo de teste e o `simular_modelo` | Pendente |
 | 9 | **Token do bot de produção** | Sem ele, nenhum alerta sai | Copiar o `.env` do servidor atual (Fases 1 e 3) | Previsto no roteiro |
 
+Os **gráficos** do mapa dependem dos mesmos dados. Leituras inválidas já gravadas (NaN, sem hora, hora errada) são
+ignoradas desde a correção dos gráficos, mas vale rodar junto o diagnóstico de
+[graficos.md](graficos.md#9-como-investigar-um-gráfico-estranho), que mostra quantas existem e em quais sensores.
+
 Pendências do firmware que afetam a **qualidade** dos alertas, mas não impedem o funcionamento (problemas 13 e 15 de
 `alertas-automaticos.md`): se a estação envia a hora da leitura (`time`); se reenvia o relatório quando não recebe
 resposta (o reenvio é somado de novo); se consegue enviar um token de autenticação (hoje qualquer pessoa que saiba o

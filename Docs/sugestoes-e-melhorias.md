@@ -33,6 +33,7 @@ futuro), comparar os resultados e chegar ao modelo que funciona melhor.
 | 15 | [Mais regras de acumulação](#15-mais-regras-de-acumulação) | Proposto, conforme os modelos pedirem |
 | 16 | [Erros pequenos encontrados na verificação](#16-erros-pequenos-encontrados-na-verificação) | Proposto |
 | 17 | [Backup automático e logs persistentes](#17-backup-automático-e-logs-persistentes) | Proposto, junto com a migração de VM |
+| 18 | [Gráficos: dados inválidos no banco e cor dos marcadores](#18-gráficos-dados-inválidos-no-banco-e-cor-dos-marcadores) | Proposto |
 
 ## 1. Modo de teste por modelo
 
@@ -266,3 +267,16 @@ Encontrados na varredura de 30/11/2026, já existiam antes e não afetam os aler
   backup diário do banco e das imagens para fora da VM nova, com teste de restauração.
 - Os logs do Django ficam dentro do container (`/var/log/django`) e se perdem a cada recriação. Um volume no
   `docker-compose.yaml` os preservaria.
+
+## 18. Gráficos: dados inválidos no banco e cor dos marcadores
+
+Pendências da correção dos gráficos de 30/11/2026 (ver [graficos.md](graficos.md)):
+
+- **Limpar os dados inválidos já gravados** (leituras com NaN, sem hora, com hora no futuro). Hoje são só ignorados
+  pelos gráficos e pelos modelos. Apagar é alteração de dados: exige backup, o diagnóstico de
+  [graficos.md](graficos.md#9-como-investigar-um-gráfico-estranho) para saber o volume, e decisão da equipe.
+- **Escala de cor dos marcadores** (até 0,3 verde, até 0,6 amarelo, acima vermelho sobre o último valor da fórmula):
+  antiga e arbitrária, não usa o limite nem o acumulado do modelo. Poderia ser a fração do acumulado em relação ao
+  limite.
+- **"Baixar dados" e `/alertas/visualizar/graficos`** não foram revisados e podem ter os mesmos problemas de NaN e de
+  leituras sem hora.

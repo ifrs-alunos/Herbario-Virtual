@@ -14,6 +14,48 @@ tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
 
 ---
 
+## 30/11/2026: correção dos gráficos do mapa (commit seguinte a `f3be64d`)
+
+Gráficos que não apareciam ou apareciam sem sentido em produção. Os problemas foram reproduzidos com dados de teste
+antes da correção; o funcionamento completo está em [graficos.md](graficos.md).
+
+- **Recebimento:** NaN e infinito continuam sendo **gravados**, por decisão da equipe (registram a falha do sensor);
+  os gráficos e os modelos os ignoram na leitura. Valor que não é número (texto) é descartado antes de criar o sensor
+  (antes o sensor era criado e a leitura falhava depois), sem afetar o resto do relatório
+  (`ReportView._processar_leituras`). A estação continua recebendo "sucesso". Nenhum dado existente é apagado ou
+  alterado.
+- **Modelos:** NaN já gravado conta como leitura ausente (`Report.get_sensor_data`): o modelo ignora o relatório em
+  vez de zerar o acumulado pelo requisito não atendido. Mudança de comportamento dos alertas, intencional.
+- **Regras dos gráficos** em módulo novo, [alerts/charts.py](../alerts/charts.py): leituras válidas (com hora, valor
+  finito, até 1 dia no futuro), períodos Dia/Semana/Mês/Ano/Total que terminam na última leitura válida, com médias por
+  hora ou por dia nos períodos longos (o "Total" era uma média por ano).
+- **Rotas** reescritas sobre esse módulo, sempre com JSON válido: `get/station/<id>` (com coordenadas, descrição,
+  "dados desde" e modelos), `get/station/<id>/sensores` (hora com minutos, antes `%m`), `get/sensor/<id>/<período>/data`
+  (vazio com 200 em vez de 404/500, com nome, unidade e agregação), cor do marcador (resultado da própria estação,
+  `null` sem resultado).
+- **Rota nova** `get/station/<id>/mathmodels/<período>` no lugar de `get/mathmodels/<período>`: só os modelos ativos e
+  em produção da estação, com os resultados dela (antes, todos os modelos e estações numa linha só).
+- **Mapa** ([map.html](../alerts/templates/map.html)): JavaScript reescrito. Gráfico apagado com aviso quando não há
+  dados (antes ficava o do sensor anterior), só a resposta do último clique é desenhada, títulos, eixos e unidades,
+  cor dos marcadores aplicada de fato, estação sem coordenadas fora do mapa (antes impedia todos os marcadores), só o
+  Bootstrap 5 (o 4 era carregado junto), parâmetros inválidos na URL não derrubam a página. Botões Semana, Mês e Ano
+  voltaram para os sensores.
+- **Responsividade das janelas do mapa**, sem mudar a identidade visual: janela da estação limitada à largura da tela e
+  rolando por dentro, cabeçalho e abas quebrando em linhas, gráfico redimensionado ao abrir a janela (antes ficava com
+  700 px, saindo da tela do celular e ocupando metade da janela no notebook), botão de fechar do Bootstrap 5 (o do 4
+  aparecia sem estilo), balão com quebra de linha acima do marcador, barra lateral nunca mais larga que a tela. As
+  regras ficam num `<style>` no `map.html`, para não depender do `collectstatic`. Conferido com capturas de tela
+  automáticas em WebKit e Chromium de 320 a 1366 px, sem elementos fora da tela nem erros de JavaScript.
+- **Sem migração.** Os dados inválidos continuam no banco, só ficam fora dos gráficos.
+- **Diagnóstico** dos dados dos gráficos em produção, só leitura, testado no código atual e no antigo
+  ([graficos.md](graficos.md#9-como-investigar-um-gráfico-estranho)).
+
+**Testes:** [test_graficos.py](../alerts/tests/test_graficos.py), 23 testes, que leem o JSON como o navegador (recusando
+NaN): NaN gravado e texto descartado no recebimento, NaN gravado fora do gráfico, falha do sensor não zera o acumulado, NaN gravado conta como ausente, cada período, NaN,
+leitura sem hora, leitura no futuro, zero legítimo, sensor sem leituras, erros de rota, balão, janela, modelos por
+estação, cor do marcador, página do mapa e regras de responsividade. O JavaScript da página renderizada passou no verificador de sintaxe do Node;
+o desenho no navegador precisa de conferência visual (roteiro em [graficos.md](graficos.md#10-testes-e-conferência-local)).
+
 ## 30/11/2026: cálculo generalizado dos modelos e requisito que zera o acumulado (`463d4bf`)
 
 Itens 4 e 10 de [sugestoes-e-melhorias.md](sugestoes-e-melhorias.md). Objetivo: cadastrar modelos novos pelo painel,

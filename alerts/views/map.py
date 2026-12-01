@@ -1,41 +1,46 @@
-from alerts.models import InterestPoint, Station, MathModel, Sensor
 from django.shortcuts import render
+from django.utils.timezone import localtime
 
-from disease.models import Disease
+from alerts.models import InterestPoint, MathModel, Sensor, Station
 
 
 def get_map(request):
     """Esta função cria um mapa mostrando todas as estações cadastradas
     e suas respectivas situações. Consulte a codumentação do Folium para saber mais sobre poup, icons, tooltips, markers..."""
 
-    query_station = Station.objects.all()
-    list_disease_has_mathmodel = (
-        Disease.objects.all()
-        .filter(mathmodel__isnull=False)
-        .values_list("id", flat=True)
-    )
-    mathmodels = MathModel.objects.all().filter(
-        disease_id__in=list_disease_has_mathmodel
-    )
-    mathmodel_get = ""
-    station_modal = ""
-    human_sensor = Sensor.objects.all().filter(type__metric="human")
-    if human_sensor:
-        human_sensor = human_sensor[0]
-    if request.GET:
-        if "station_modal" in request.GET:
-            station_modal = int(request.GET["station_modal"])
-            station_modal = Station.objects.get(id=station_modal)
+    from alerts.charts import last_valid_reading
 
-        mathmodel_get = int(request.GET["mathmodel"])
+    # Estação sem coordenadas não vai para o mapa: no template, [None, None]
+    # vira um erro de JavaScript que impedia todos os marcadores de aparecer
+    query_station = Station.objects.filter(lat_coordinate__isnull=False, lon_coordinate__isnull=False)
+
+    # Modelos da barra lateral (cor dos marcadores): os mesmos dos gráficos,
+    # ativos, em produção e com doença
+    mathmodels = (
+        MathModel.objects
+        .filter(disease__isnull=False, is_active=True, mode=MathModel.Mode.PRODUCTION)
+        .select_related("disease__culture_disease")
+        .order_by("name")
+    )
+
+    # ?mathmodel=<id> colore os marcadores por aquele modelo. Valor inválido é ignorado
+    # (antes, um parâmetro qualquer sem "mathmodel" derrubava a página)
+    try:
+        mathmodel_get = int(request.GET.get("mathmodel", ""))
+    except ValueError:
+        mathmodel_get = None
+
+    # Linha vertical no gráfico dos modelos: a última observação do sensor humano
+    human_sensor = Sensor.objects.filter(type__metric="human").first()
+    leitura_humana = last_valid_reading(human_sensor) if human_sensor else None
 
     context = {
         "stations": query_station,
         "interest_points": interest_points_for_map(request.user),
         "mathmodels": mathmodels,
         "mathmodel": mathmodel_get,
-        "station_modal": station_modal,
         "human_sensor": human_sensor,
+        "human_sensor_time": localtime(leitura_humana.time).strftime("%Y-%m-%d %H:%M:%S") if leitura_humana else "",
     }
 
     return render(request, "map.html", context)

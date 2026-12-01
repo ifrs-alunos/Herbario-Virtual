@@ -6,7 +6,7 @@ from .get_sensor_data import get_sensor_data
 from .collect_data_stationif import collect_data_stationif
 from .station import get_station, get_station_sensors_data, get_station_mathmodel_color
 from .download_data_station import download_data_station
-from .get_mathmodels import get_mathmodels
+from .get_mathmodels import get_station_mathmodels
 
 __all__ = [
     "ReportView",
@@ -21,5 +21,5 @@ __all__ = [
     "get_station_sensors_data",
     "get_station_mathmodel_color",
     "download_data_station",
-    "get_mathmodels",
+    "get_station_mathmodels",
 ]

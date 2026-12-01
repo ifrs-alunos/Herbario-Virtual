@@ -40,6 +40,101 @@
 
 
         <link rel="stylesheet" href="{% static 'alerts/css/map.css' %}"/>
+        <style>
+            /* Responsividade das janelas do mapa (balão, janela da estação, barra lateral).
+               Só tamanhos e quebras: cores e fontes continuam as de alerts/css/map.css e as do
+               Bootstrap. Fica aqui, e não no map.css, para não depender do collectstatic em
+               produção. Ver Docs/graficos.md, seção "Desenho no mapa". */
+
+            /* Barra lateral: o Bootstrap 5 a desenha com 400px fixos, mais largo que um celular */
+            .offcanvas-start {
+                max-width: 100vw;
+            }
+            .offcanvas-body a {
+                display: block;
+                margin-bottom: .5rem;
+            }
+
+            /* Balão do marcador: o Leaflet não quebra linha e o balão saía da tela */
+            .station-tooltip {
+                white-space: normal;
+                width: max-content;
+                max-width: min(320px, 80vw);
+                overflow-wrap: anywhere;
+            }
+
+            /* Janela da estação: largura limitada à tela, com margem */
+            .station-modal-dialog {
+                width: auto;
+                max-width: min(1000px, calc(100vw - 1rem));
+            }
+            @media (min-width: 576px) {
+                .station-modal-dialog {
+                    width: calc(100vw - 2rem);
+                }
+            }
+            @media (max-width: 575.98px) {
+                .station-modal-dialog {
+                    margin: .5rem;
+                }
+            }
+
+            /* Cabeçalho: título, botão de fechar e abas quebram em linhas em vez de se espremer */
+            .station-modal .modal-header {
+                flex-wrap: wrap;
+                align-items: flex-start;
+                gap: .5rem;
+            }
+            .station-modal-heading {
+                flex: 1 1 0;
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+            .station-modal-heading > * {
+                display: block;
+                margin: 0 .5rem;
+            }
+            .station-modal .btn-close {
+                order: 2;
+                margin: 0;
+                flex-shrink: 0;
+            }
+            .station-modal #data-list {
+                order: 3;
+                flex: 1 1 100%;
+                flex-wrap: wrap;
+                gap: .25rem;
+            }
+            @media (min-width: 768px) {
+                .station-modal #data-list {
+                    order: 2;
+                    flex: 0 1 auto;
+                }
+                .station-modal .btn-close {
+                    order: 3;
+                }
+            }
+
+            /* Abas de sensores e de período: nomes longos quebram linha */
+            .station-modal .nav-pills {
+                flex-wrap: wrap;
+                gap: .25rem;
+            }
+            .station-modal .nav-pills .nav-link {
+                white-space: normal;
+            }
+
+            /* Gráfico: ocupa a largura da janela, com altura menor no celular */
+            #graph-sensor {
+                width: 100%;
+                height: 450px;
+            }
+            @media (max-width: 575.98px) {
+                #graph-sensor {
+                    height: 320px;
+                }
+            }
+        </style>
     </head>
     <body>
         {{ interest_points|json_script:"interest-points-data" }}
@@ -76,29 +171,21 @@
         </div>
         {#   -------FIM SIDEBAR---------     #}
         {#   -------MODAL---------       #}
-        <div class="modal  fade" station_id="" id="exampleModalCenter" tabindex="-1" role="dialog" aria-labelledby="exampleModalCenterTitle" aria-hidden="true">
-          <div class="modal-dialog  modal-dialog-centered" style="    min-width: auto;
-    max-width: fit-content; padding-left: 15px;" role="document">
+        {# Janela da estação. Largura e quebras para telas pequenas em alerts/css/map.css (.station-modal) #}
+        <div class="modal fade station-modal" id="exampleModalCenter" tabindex="-1" role="dialog" aria-labelledby="exampleModalLongTitle" aria-hidden="true">
+          <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable station-modal-dialog" role="document">
             <div class="modal-content">
               <div class="modal-header">
-                  <div class="row">
-                      <div class="row-7">
-                          <h5 class="modal-title mx-2" style="display: inline-block" id="exampleModalLongTitle"></h5>
-                      </div>
-                      <div class="row-7">
-                          <small class="modal-latlong mx-2 text-muted"></small>
-                      </div>
-                      <div class="row-7">
-                           <small class="modal-description mx-2 text-muted"></small>
-                      </div>
+                  <div class="station-modal-heading">
+                      <h5 class="modal-title" id="exampleModalLongTitle"></h5>
+                      <small class="modal-latlong text-muted"></small>
+                      <small class="modal-description text-muted"></small>
                   </div>
-                   <ul id="data-list" class="nav nav-pills me-2">
-                       <li class="nav-item"><a class="nav-link display-button display-button-active"  href="#" id="meteorological_button">Dados meteorológicos</a> </li>
-                       <li class="nav-item"><a class="nav-link display-button"  href="#"id="mathmodel_button" >Modelo matemático</a> </li>
-                    </ul>
-                <button type="button" class="close" data-bs-dismiss="modal" aria-label="Close">
-                  <span aria-hidden="true">&times;</span>
-                </button>
+                  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+                  <ul id="data-list" class="nav nav-pills">
+                      <li class="nav-item"><a class="nav-link display-button display-button-active" href="#" id="meteorological_button">Dados meteorológicos</a></li>
+                      <li class="nav-item"><a class="nav-link display-button" href="#" id="mathmodel_button">Modelo matemático</a></li>
+                  </ul>
               </div>
               <div class="modal-body">
                 <div class="row">
@@ -129,151 +216,105 @@
           </div>
         </div>
         {#   -------FIM MODAL---------       #}
+    {# Gráficos e marcadores do mapa. Funcionamento descrito em Docs/graficos.md. #}
     <script>
-        const InitGraph= document.getElementById('graph-sensor');
-        const layout = {
-          autosize: true,
-        };
-        Plotly.newPlot( InitGraph, [{}], layout);
-    </script>
-    <script>
-        var redMarker = L.AwesomeMarkers.icon({
-            prefix:'fa',
-            extraClasses: 'fa-solid',
-            icon: 'fa-wheat-awn-circle-exclamation',
-            markerColor: 'red'
-     });
-        var greenMarker = L.AwesomeMarkers.icon({
-            prefix:'fa',
-            extraClasses: 'fa-solid',
-            icon: 'fa-wheat-awn-circle-exclamation',
-            markerColor: 'green'
-     });
-         var yellowMarker = L.AwesomeMarkers.icon({
-            prefix:'fa',
-            extraClasses: 'fa-solid',
-            icon: 'fa-wheat-awn-circle-exclamation',
-            markerColor: 'yellow'
-     });
-        var lightGreyMarker = L.AwesomeMarkers.icon({
-            prefix:'fa',
-            extraClasses: 'fa-solid',
-            icon: 'fa-wheat-awn-circle-exclamation',
-            markerColor: 'lightgray'
-     });
-      {# Inicia o mapa #}
-      let map = L.map('map', { zoomControl: false}).setView([-28.43, -50.921371], 10);
+        {# ------- Marcadores ------- #}
+        function awesomeIcon(cor) {
+            return L.AwesomeMarkers.icon({
+                prefix: 'fa', extraClasses: 'fa-solid', icon: 'fa-wheat-awn-circle-exclamation', markerColor: cor
+            });
+        }
+        const greenMarker = awesomeIcon('green');
+        const yellowMarker = awesomeIcon('yellow');
+        const redMarker = awesomeIcon('red');
+        const lightGreyMarker = awesomeIcon('lightgray');
 
-      {# Adiciona os controles de zoom pro topo direita#}
-      L.control.zoom({
-            position: 'topright'
-      }).addTo(map);
+        {# Modelo escolhido na barra lateral (?mathmodel=<id>) para colorir os marcadores #}
+        const selectedMathModel = {{ mathmodel|default:"null" }};
 
-      {# Adicionar um botão de acionamento da barra lateral no mapa#}
-      L.easyButton('fa-solid fa-bars', function(btn, map){
-          const offcanvasElement = document.getElementById("offcanvasScrolling");
-          const bsOffcanvas = new bootstrap.Offcanvas(offcanvasElement)
-          bsOffcanvas.show();
-      }, 'Barra lateral de ações', 'labfito-sidebar').addTo( map );
+        {# Inicia o mapa #}
+        let map = L.map('map', { zoomControl: false}).setView([-28.43, -50.921371], 10);
+        L.control.zoom({position: 'topright'}).addTo(map);
+
+        {# Botão que abre a barra lateral #}
+        L.easyButton('fa-solid fa-bars', function(btn, map){
+            const el = document.getElementById("offcanvasScrolling");
+            (bootstrap.Offcanvas.getInstance(el) || new bootstrap.Offcanvas(el)).show();
+        }, 'Barra lateral de ações', 'labfito-sidebar').addTo(map);
 
         L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
             maxZoom: 19
         }).addTo(map);
-        function return_color(station_id) {
-            let marker = greenMarker;
-            if (window.location.toString().includes("mathmodel={{ mathmodel }}")){
-                const replaceChars={ "0":`${station_id}` , "10":"{{ mathmodel }}" };
-                var regex = new RegExp( Object.keys(replaceChars).join("|"), "g");
-                const urlAjax = "{% url 'alerts:get_station_mathmodel_color' station_id=0 mathmodel_id=10  %}"
-                const urlAjax_replaced = urlAjax.replace(regex,function(match) {return replaceChars[match];})
-                const getData = async (url) => {
-                        let marker = greenMarker
-                        const response = await fetch(url);
-                        if (response.ok) {
-                            const data = await response.json();
-                            const result = data['result']
-                            if (result <= 0.3){
-                                marker = greenMarker
-                            }else if (result <= 0.6){
-                                marker = yellowMarker
-                            }else {
-                                marker = redMarker
-                            }
 
-                        }
-                    }
-
-
-               getData(urlAjax_replaced)
-
+        // Cor do marcador pelo último resultado do modelo escolhido nesta estação.
+        // A busca é assíncrona: o marcador nasce cinza e muda quando a resposta chega.
+        // Sem resultado (estação fora do modelo ou sem dados), fica cinza.
+        function colorMarker(marker, stationId) {
+            if (selectedMathModel === null) {
+                marker.setIcon(greenMarker);
+                return;
             }
-            return marker
-        }
-        let stations = L.layerGroup([
-            {#loop para cada estação no sistema#}
-            {% for station in stations %}
-                {#     adiciona o marcador no mapa  #}
-                L.marker({{ station.lat_lon }}, {icon:lightGreyMarker,})
-                .setIcon(return_color("{{ station.id }}"))
-                {#Tooltip do marcador#}
-                .bindTooltip(() => {
-                    const params = new URLSearchParams();
-                    const el = document.createElement('div');
-                    $(el).html("<b>{{ station.alias }}</b><br><br><b>Aguardando dados...</b>") ;
-                    let html = document.createElement('div');
-                    {# Funcao que coloca na variavel (el) os dados da estacao #}
-                    const getData = async (url) => {
-                        const response = await fetch(url);
-                        if (response.ok) {
-                            const data = await response.json();
-                            const isEmpty = Object.keys(data).length === 0;
-                            $(html).append(`<b>{{ station.alias }}</b> <br><br>`)
-                            if (isEmpty){
-                                $(html).append(`Sem dados para esta estação no momento.<br>`);
-                            }else{
-                                $(html).append($(`<b>Data de atualização:</b> ${data[Object.keys(data)[0]]["updated"]} <br>`));
-                                for (const sensor in data) {
-                                $(html).append($(`<b>${data[sensor]["sensor_name"]}</b>: ${data[sensor]["last_report"]} ${data[sensor]["sensor_metric"]}<br>`));
-                                }
-                            }
-                            el.innerHTML = $(html).html();
-                        }
-                    }
-
-                    const urlAjax = "{% url 'alerts:get_station_data' station_id=0 %}".replace('0', {{ station.id }});
-
-                    getData(urlAjax);
-                    return el;
+            const url = "{% url 'alerts:get_station_mathmodel_color' station_id=0 mathmodel_id=0 %}"
+                .replace('/station/0/', '/station/' + stationId + '/')
+                .replace('/mathmodel/0/', '/mathmodel/' + selectedMathModel + '/');
+            fetch(url)
+                .then(r => r.ok ? r.json() : null)
+                .then(data => {
+                    if (!data || data.result === null || data.result === undefined) return;
+                    const valor = data.result;
+                    marker.setIcon(valor <= 0.3 ? greenMarker : (valor <= 0.6 ? yellowMarker : redMarker));
                 })
+                .catch(() => {});
+        }
 
-                {#     quando é clicado na estação no mapa     #}
-                .on('click', function(e) {
+        {# Balão do marcador: a última leitura válida de cada sensor #}
+        function stationTooltip(stationId, alias) {
+            const el = document.createElement('div');
+            const titulo = document.createElement('b');
+            titulo.textContent = alias;
+            el.appendChild(titulo);
+            el.appendChild(document.createElement('br'));
+            el.appendChild(document.createTextNode('Aguardando dados...'));
 
-                    {#  coloca os dados da estação clicada no modal#}
-                    const modalStation = $('#exampleModalCenter');
-                    modalStation.find('.modal-title').html('{{ station.alias }} <small class=" mx-2 text-muted">dados desde: {{ station.sensor_set.first.reading_set.first.time|date:"d/m/Y H:i" }}</small>');
-                    modalStation.find('.modal-latlong').text('Lat: {{ station.lat_coordinate }}; Long: {{ station.lon_coordinate }}');
-                    modalStation.find('.modal-description').text('{{ station.description|escapejs }}');
-                    modalStation.attr("station_id", {{ station.id }})
-                    {#$(modalStation.find('.btn-download')).attr("href", "{% url 'alerts:dowload_data_station' station_id=0 %}".replace('0', {{ station.station_id }}))#}
-                    {#  Aciona o modal, os trechos anteriores são antes do modal aparecer para o usuario#}
-                    const meteorological_button = document.getElementById("meteorological_button")
-                    meteorological_button.click();
+            const url = "{% url 'alerts:get_station_data' station_id=0 %}".replace('/station/0/', '/station/' + stationId + '/');
+            fetch(url)
+                .then(r => r.ok ? r.json() : {})
+                .then(data => {
+                    el.textContent = '';
+                    el.appendChild(titulo);
+                    el.appendChild(document.createElement('br'));
+                    const sensores = Object.values(data || {});
+                    if (!sensores.length) {
+                        el.appendChild(document.createElement('br'));
+                        el.appendChild(document.createTextNode('Sem dados para esta estação no momento.'));
+                        return;
+                    }
+                    sensores.forEach(s => {
+                        el.appendChild(document.createElement('br'));
+                        const nome = document.createElement('b');
+                        nome.textContent = s.sensor_name + ': ';
+                        el.appendChild(nome);
+                        el.appendChild(document.createTextNode(s.last_report + ' ' + s.sensor_metric + ' (' + s.updated + ')'));
+                    });
+                })
+                .catch(() => { el.lastChild.textContent = 'Não foi possível carregar os dados.'; });
+            return el;
+        }
 
-
-                    modalStation.modal('toggle');
-                    })
-                {# essa virgula se tirada quebra tudo XD#}
-                ,
-
-            {% endfor %}
-
-        ]).addTo(map);
-
+        const stationMarkers = [];
         {% for station in stations %}
-            L.circle({{ station.lat_lon }}, {stroke: false}).addTo(map)
+            (function () {
+                const marker = L.marker([{{ station.lat_coordinate|stringformat:"f" }}, {{ station.lon_coordinate|stringformat:"f" }}], {icon: lightGreyMarker})
+                    .bindTooltip(() => stationTooltip({{ station.id }}, "{{ station.alias|escapejs }}"),
+                        {className: 'station-tooltip', direction: 'top', offset: [0, -30]})
+                    .on('click', () => openStationModal({{ station.id }}));
+                colorMarker(marker, {{ station.id }});
+                stationMarkers.push(marker);
+                L.circle([{{ station.lat_coordinate|stringformat:"f" }}, {{ station.lon_coordinate|stringformat:"f" }}], {stroke: false}).addTo(map);
+            })();
         {% endfor %}
+        let stations = L.layerGroup(stationMarkers).addTo(map);
 
         {# Pontos de interesse do usuário logado, com o raio de cada um #}
         const interestPointMarker = L.AwesomeMarkers.icon({
@@ -294,7 +335,7 @@
                     tooltip.appendChild(el);
                 });
             L.marker([point.lat, point.lon], {icon: interestPointMarker, zIndexOffset: 1000})
-                .bindTooltip(tooltip)
+                .bindTooltip(tooltip, {className: 'station-tooltip', direction: 'top', offset: [0, -30]})
                 .addTo(interestPoints);
             L.circle([point.lat, point.lon], {
                 radius: point.radius_km * 1000,
@@ -310,220 +351,227 @@
             }, {position: 'topright', collapsed: false}).addTo(map);
         }
     </script>
-     <script>
-         function add_active_class(a) {
-             const dateButtons = document.getElementsByClassName("date-button");
-             $(dateButtons).each(function () {
-                 $(this).removeClass(" date-active")
-             })
-             $(a).addClass(" date-active");
-             const sensorButton = document.getElementsByClassName("sensor-button-active")[0];
-             $(sensorButton).click();
-         }
-
-    </script>
     <script>
-        meteorological_button = document.getElementById("meteorological_button")
-        mathmodel_button = document.getElementById("mathmodel_button")
-        function change_display_active_class(el) {
-            const displayButtons = document.getElementsByClassName("display-button");
-             $(displayButtons).each(function () {
-                 $(this).removeClass(" display-button-active")
-             })
-             $(el).addClass(" display-button-active");
+        {# ------- Janela da estação e gráficos ------- #}
+        const PERIODS = [['day', 'Dia'], ['week', 'Semana'], ['month', 'Mês'], ['year', 'Ano'], ['all', 'Total']];
+        const URL_STATION = "{% url 'alerts:get_station' station_id=0 %}";
+        const URL_SENSOR = "{% url 'alerts:get_sensor_data' sensor_id=0 date_filter='day' %}";
+        const URL_MODELS = "{% url 'alerts:get_station_mathmodels' station_id=0 date_filter='day' %}";
+        const URL_DOWNLOAD = "{% url 'alerts:dowload_data_station' station_id='ESTACAO' %}";
+        const HUMAN_SENSOR_TIME = "{{ human_sensor_time|escapejs }}";
+        const HUMAN_SENSOR_NAME = "{{ human_sensor.name|default:''|escapejs }}";
+
+        const modalEl = document.getElementById('exampleModalCenter');
+        const modalBody = modalEl.querySelector('.modal-body .row');
+        const meteorologicalButton = document.getElementById("meteorological_button");
+        const mathmodelButton = document.getElementById("mathmodel_button");
+
+        {# Estado da janela aberta #}
+        const view = {station: null, tab: 'sensors', sensor: null, period: 'day', request: 0};
+
+        function el(tag, attrs, text) {
+            const node = document.createElement(tag);
+            Object.entries(attrs || {}).forEach(([k, v]) => node.setAttribute(k, v));
+            if (text !== undefined) node.textContent = text;
+            return node;
         }
-        meteorological_button.addEventListener('click', () => {
-            change_display_active_class(meteorological_button)
-            updateModal();
-        })
-        mathmodel_button.addEventListener('click', () => {
-            change_display_active_class(mathmodel_button)
-            updateModal();
-        })
-        async function updateModal() {
-            const modalStation = $('#exampleModalCenter');
-            const stationId = modalStation.attr("station_id");
-            const stationDict = await returnStationDict(stationId);
-            if ($(meteorological_button).hasClass("display-button-active")){
-                const meteorological_section = '<div class="col" id="modal-body-col2">\
-                        <div class="row">\
-                            <div class="col-10">\
-                                <ul id="sensor-list" class="nav nav-pills mb-2">\
-                                </ul>\
-                            </div>\
-                            <div class="col">\
-                                <a href="" class="btn btn-download btn-success float-end">Baixar dados</a>\
-                            </div>\
-                        </div>\
-                        <ul id="date-list" class="nav nav-pills">\
-                            <li class="nav-item"><a class="nav-link date-button date-active" onclick="add_active_class(this)" date_filter="day" href="#">Dia</a></li>\
-                            {% comment %}
-                            <li class="nav-item"><a class="nav-link date-button"  onclick="add_active_class(this)"   date_filter="week" href="#">Semana</a> </li>\
-                            <li class="nav-item"><a class="nav-link date-button"  onclick="add_active_class(this)"  date_filter="month" href="#">Mês</a> </li>
-                            <li class="nav-item"><a class="nav-link date-button" onclick="add_active_class(this)"   date_filter="year" href="#">Ano</a> </li>\
-                            {% endcomment %}\
-                            <li class="nav-item"><a class="nav-link date-button" onclick="add_active_class(this)"   date_filter="all" href="#">Total</a> </li>\
-                        </ul>\
-                        <br>\
-                        <div id="graph-sensor" style="width:100%;">\
-                        </div>\
-                    </div>'
-                modalStation.find('.modal-body .row').html(meteorological_section);
-                $(modalStation.find('.btn-download')).attr("href", "{% url 'alerts:dowload_data_station' station_id=0 %}".replace('0', stationDict['station_id']))
 
-                {#  pill navbar com os sensores #}
-                const sensorList = document.createElement('div');
-                for (const sensor in stationDict['sensors']) {
-                    $(sensorList).append($(`<li class="nav-item"><a class="nav-link sensor-button" sensor_id="${sensor}" href="#">${stationDict['sensors'][sensor]}</a> </li>`));
+        // Abas com as classes de alerts/css/map.css (verde da identidade): sensor-button /
+        // sensor-button-active e date-button / date-active. O "active" do Bootstrap é azul.
+        function pills(id, items, active, onSelect, buttonClass, activeClass) {
+            const ul = el('ul', {id: id, class: 'nav nav-pills mb-2'});
+            items.forEach(([key, label]) => {
+                const li = el('li', {class: 'nav-item'});
+                const a = el('a', {class: 'nav-link ' + buttonClass + (String(key) === String(active) ? ' ' + activeClass : ''), href: '#'}, label);
+                a.addEventListener('click', ev => {
+                    ev.preventDefault();
+                    ul.querySelectorAll('.nav-link').forEach(n => n.classList.remove(activeClass));
+                    a.classList.add(activeClass);
+                    onSelect(key);
+                });
+                li.appendChild(a);
+                ul.appendChild(li);
+            });
+            return ul;
+        }
 
-                }
-{#                {% for sensor in station_modal.sensor_set.all %}#}
-{#                    $(sensorList).append($('<li class="nav-item"><a class="nav-link sensor-button" sensor_id="{{ sensor.id }}" href="#">{{ sensor.name }}</a> </li>'));#}
-{#                {% endfor %}#}
-                {#  então...sensorList é uma div então $(sensorList).html() é pra pegar o que tem dentro #}
-                {#       caso contrario entraria um div no meio         #}
-                $(modalStation).find('#sensor-list').html($(sensorList).html());
-                {# -----Parte do código que adiciona no grafico os dados do sensor-----#}
-                const graphElement = document.getElementById('graph-sensor');
-                const sensorsButton = document.getElementsByClassName("sensor-button");
-                for (let i = 0; i < sensorsButton.length; i++){
-                        sensorsButton[i].onclick = function(){
-                        $(sensorsButton).each(function() {
-                            $(this).removeClass("sensor-button-active")
-                        })
-                        $(sensorsButton[i]).addClass(" sensor-button-active");
-                        const sensorButtonId = sensorsButton[i].getAttribute("sensor_id");
-                        const dateButton = document.getElementsByClassName("date-active")[0].getAttribute("date_filter");
-                        const urlAjax = "{% url 'alerts:get_sensor_data' sensor_id=0 date_filter="day" %}".replace('0', sensorButtonId).replace('day', dateButton);
-                        const layout = {
-                          autosize: true,
-
-                        };
-                        $.ajax({
-                            url: urlAjax,
-                            success : function(data) {
-                                let dataSensor = [{
-                                    x: data.x,
-                                    y: data.y,
-                                    type: 'scatter'
-                                }];
-                                Plotly.newPlot(graphElement,dataSensor, layout);
-                            }
-                        })
-                    };
-                {# -----Fim da parte do código que adiciona no grafico os dados do sensor-----#}
-                }
-                {#      clica no primeiro sensor para mostrar os dados              #}
-                $(sensorsButton[0]).click();
+        {# Desenha as séries, ou o aviso de "sem dados". Nunca deixa o gráfico anterior na tela. #}
+        function showChart(traces, layout, emptyMessage) {
+            const graph = document.getElementById('graph-sensor');
+            const message = document.getElementById('graph-message');
+            const comDados = traces.filter(t => t.x && t.x.length);
+            Plotly.purge(graph);
+            if (!comDados.length) {
+                graph.style.display = 'none';
+                message.textContent = emptyMessage;
+                message.style.display = 'block';
+                return;
             }
-            if ($(mathmodel_button).hasClass("display-button-active")){
-                const mathmodel_filter_section = '<div class="col" id="modal-body-col2">\
-                        <div class="row">\
-                        </div>\
-                        <ul id="date-list" class="nav nav-pills">\
-                            <li class="nav-item"><a class="nav-link date-button date-active" onclick="add_active_class(this)" date_filter="day" href="#">Dia</a> </li>\
-                            <li class="nav-item"><a class="nav-link date-button"  onclick="add_active_class(this)"   date_filter="week" href="#">Semana</a> </li>\
-                            <li class="nav-item"><a class="nav-link date-button"  onclick="add_active_class(this)"  date_filter="month" href="#">Mês</a> </li>\
-                            <li class="nav-item"><a class="nav-link date-button" onclick="add_active_class(this)"   date_filter="year" href="#">Ano</a> </li>\
-                            <li class="nav-item"><a class="nav-link date-button" onclick="add_active_class(this)"   date_filter="all" href="#">Total</a> </li>\
-                        </ul>\
-                        <br>\
-                        <div id="graph-sensor" style="width:100%;">\
-                        </div>\
-                    </div>'
-                const graph_mathmodel = '\
-                <div id="graph-sensor" style="width:100%;">\
-                </div>'
-                modalStation.find('.modal-body .row').html(mathmodel_filter_section);
+            message.style.display = 'none';
+            graph.style.display = 'block';
+            Plotly.newPlot(graph, comDados, layout, {responsive: true, displaylogo: false});
+        }
 
-                const graphElement = document.getElementById('graph-sensor');
+        function showLoading() {
+            const message = document.getElementById('graph-message');
+            const graph = document.getElementById('graph-sensor');
+            Plotly.purge(graph);
+            graph.style.display = 'none';
+            message.textContent = 'Carregando...';
+            message.style.display = 'block';
+        }
 
-                {#Botões de filtros de data para o modelo matemático #}
-                const datesButton = document.getElementsByClassName("date-button");
-                 console.log(datesButton)
-                for (let i = 0; i < datesButton.length; i++) {
-                    datesButton[i].onclick = function () {
-                        $(datesButton).each(function () {
-                            $(this).removeClass("date-active")
-                        })
-                        $(datesButton[i]).addClass(" date-active");
-                        const dateButton = document.getElementsByClassName("date-active")[0].getAttribute("date_filter");
+        async function fetchJSON(url) {
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+                return {ok: response.ok, data: data};
+            } catch (e) {
+                return {ok: false, data: null};
+            }
+        }
 
-                        const layout = {
-                          autosize: true,
-                            shapes: [
-                                                    {
+        // Título em duas linhas (nome; período e agregação), para caber em telas estreitas.
+        // No celular, margens menores e sem nome no eixo x.
+        function chartLayout(titulo, serie, eixoY) {
+            const estreita = window.innerWidth < 576;
+            return {
+                autosize: true,
+                title: {text: titulo + '<br><span style="font-size:12px">' + serie.period_label + ' · ' + serie.aggregation + '</span>',
+                        font: {size: estreita ? 13 : 14}},
+                xaxis: {title: estreita ? '' : 'Data e hora', automargin: true},
+                yaxis: {title: eixoY, automargin: true},
+                margin: estreita ? {t: 60, l: 40, r: 10, b: 40} : {t: 70, r: 20},
+                legend: {orientation: 'h', y: -0.2},
+            };
+        }
 
-                          type: 'line',
-                            xref: 'x',
+        function trace(serie, unit) {
+            const sufixo = unit ? ' ' + unit : '';
+            return {
+                x: serie.x, y: serie.y, name: serie.name, type: 'scatter',
+                mode: serie.x.length > 1 ? 'lines+markers' : 'markers',
+                marker: {size: 4},
+                hovertemplate: '%{x}<br>%{y}' + sufixo + '<extra>' + serie.name + '</extra>',
+            };
+        }
 
-                        yref: 'paper',
-                          x0: '{{human_sensor.reading_set.last.time|escapejs}}',
-                          y0: 0,
-                          x1: '{{human_sensor.reading_set.last.time|escapejs}}',
-                          y1: 1,
-                          line: {
-                              dash: "dot",
-                            color: 'red',
-                            width: 3
-                          },
-                           name: "{{ human_sensor.name }}"
-                                                    }
+        // Cada pedido leva um número: só a resposta do último pedido é desenhada.
+        // Assim um clique rápido em outro sensor não mostra o gráfico do anterior.
+        async function loadChart() {
+            const pedido = ++view.request;
+            showLoading();
 
-                            ]
-
-                        };
-                        const urlAjax = "{% url 'alerts:get_mathmodels' date_filter="day" %}".replace('day', dateButton);
-
-                        $.ajax({
-                            url: urlAjax,
-                            success : function(data) {
-                                const list_mathmodel = []
-                                for (const mathmodel in data) {
-                                    const mathmodel_scatter = {
-                                    x: data[mathmodel].x,
-                                    y: data[mathmodel].y,
-                                    type: 'scatter',
-                                    name: data[mathmodel].name,
-                                    }
-                                    list_mathmodel.push(mathmodel_scatter);
-                                }
-                                Plotly.newPlot(graphElement,list_mathmodel, layout);
-                            }
-                        })
-                    };
+            if (view.tab === 'sensors') {
+                if (view.sensor === null) {
+                    showChart([], {}, 'Esta estação não tem sensores cadastrados.');
+                    return;
                 }
-                 $(datesButton[0]).click();
+                const url = URL_SENSOR.replace('/sensor/0/', '/sensor/' + view.sensor + '/').replace('/day/', '/' + view.period + '/');
+                const {ok, data} = await fetchJSON(url);
+                if (pedido !== view.request) return;
+                if (!ok || !data) {
+                    showChart([], {}, 'Não foi possível carregar os dados deste sensor.');
+                    return;
+                }
+                showChart([trace(data, data.unit)], chartLayout(data.name, data, data.unit || ''),
+                    'Sem leituras válidas de ' + data.name + ' neste período.');
+                return;
             }
 
+            const url = URL_MODELS.replace('/station/0/', '/station/' + view.station.station + '/').replace(/\/day$/, '/' + view.period);
+            const {ok, data} = await fetchJSON(url);
+            if (pedido !== view.request) return;
+            if (!ok || !data) {
+                showChart([], {}, 'Não foi possível carregar os modelos desta estação.');
+                return;
+            }
+            if (!data.models.length) {
+                showChart([], {}, 'Nenhum modelo matemático em produção está ligado a esta estação.');
+                return;
+            }
+            const layout = chartLayout('Modelos matemáticos', data.models[0], 'Valor da fórmula');
+            layout.shapes = [];
+            if (HUMAN_SENSOR_TIME) {
+                layout.shapes.push({
+                    type: 'line', xref: 'x', yref: 'paper', x0: HUMAN_SENSOR_TIME, x1: HUMAN_SENSOR_TIME, y0: 0, y1: 1,
+                    line: {dash: 'dot', color: 'red', width: 3}, name: HUMAN_SENSOR_NAME,
+                });
+            }
+            showChart(data.models.map(s => trace(s, '')), layout, 'Sem resultados dos modelos desta estação neste período.');
+        }
+
+        function renderTab() {
+            modalBody.textContent = '';
+            const col = el('div', {class: 'col', id: 'modal-body-col2'});
+
+            if (view.tab === 'sensors') {
+                const linha = el('div', {class: 'row g-2'});
+                const colSensores = el('div', {class: 'col-12 col-md'});
+                const sensores = Object.entries(view.station.sensors);
+                view.sensor = sensores.length ? sensores[0][0] : null;
+                colSensores.appendChild(pills('sensor-list', sensores, view.sensor, key => { view.sensor = key; loadChart(); },
+                    'sensor-button', 'sensor-button-active'));
+                const colBaixar = el('div', {class: 'col-12 col-md-auto mb-2'});
+                const baixar = el('a', {class: 'btn btn-download btn-success',
+                    href: URL_DOWNLOAD.replace('ESTACAO', encodeURIComponent(view.station.station_id))}, 'Baixar dados');
+                colBaixar.appendChild(baixar);
+                linha.appendChild(colSensores);
+                linha.appendChild(colBaixar);
+                col.appendChild(linha);
+            }
+
+            col.appendChild(pills('date-list', PERIODS, view.period, key => { view.period = key; loadChart(); },
+                'date-button', 'date-active'));
+            col.appendChild(el('div', {id: 'graph-message', class: 'text-muted my-4', style: 'display:none'}));
+            col.appendChild(el('div', {id: 'graph-sensor'}));
+            modalBody.appendChild(col);
+            loadChart();
+        }
+
+        function setTab(tab) {
+            view.tab = tab;
+            [meteorologicalButton, mathmodelButton].forEach(b => b.classList.remove('display-button-active'));
+            (tab === 'sensors' ? meteorologicalButton : mathmodelButton).classList.add('display-button-active');
+            if (view.station) renderTab();
+        }
+        meteorologicalButton.addEventListener('click', ev => { ev.preventDefault(); setTab('sensors'); });
+        mathmodelButton.addEventListener('click', ev => { ev.preventDefault(); setTab('models'); });
+
+        modalEl.addEventListener('shown.bs.modal', () => {
+            const graph = document.getElementById('graph-sensor');
+            if (graph && graph.data) Plotly.Plots.resize(graph);
+        });
+
+        async function openStationModal(stationId) {
+            view.station = null;
+            view.period = 'day';
+            modalEl.querySelector('.modal-title').textContent = 'Carregando...';
+            modalEl.querySelector('.modal-latlong').textContent = '';
+            modalEl.querySelector('.modal-description').textContent = '';
+            modalBody.textContent = '';
+            (bootstrap.Modal.getInstance(modalEl) || new bootstrap.Modal(modalEl)).show();
+
+            const {ok, data} = await fetchJSON(URL_STATION.replace('/station/0', '/station/' + stationId));
+            if (!ok || !data) {
+                modalEl.querySelector('.modal-title').textContent = 'Não foi possível carregar a estação.';
+                return;
+            }
+            view.station = data;
+            const titulo = modalEl.querySelector('.modal-title');
+            titulo.textContent = data.alias || data.station_id;
+            titulo.appendChild(el('small', {class: 'mx-2 text-muted'},
+                data.data_since ? 'dados desde: ' + data.data_since : 'sem leituras válidas'));
+            modalEl.querySelector('.modal-latlong').textContent = 'Lat: ' + data.lat + '; Long: ' + data.lon;
+            modalEl.querySelector('.modal-description').textContent = data.description || '';
+            setTab('sensors');
         }
     </script>
-        <script>
-            function returnStationDict(station_id) {
-                const urlAjax = "{% url 'alerts:get_station' station_id=0  %}".replace('0', station_id)
-                const getData = async (url) => {
-                        const response = await fetch(url);
-                        if (response.ok) {
-                            return await response.json();
-                        }
-                    }
 
-                return getData(urlAjax)
-
-            }
-        </script>
-
-<!-- Respectivamente, jQuery, Popper.js e Bootstrap JS -->
+<!-- jQuery e Bootstrap 5 (com Popper). O Bootstrap 4 que era carregado junto conflitava com o 5. -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"
-            integrity="sha512-894YE6QWD5I59HgZOGReFYm4dnWc1Qt5NtvYSaNcOP+u1T9qYdvdihz0PPSiiqn/+/3e7Jo4EaG7TubfWGUrMQ==" 
+            integrity="sha512-894YE6QWD5I59HgZOGReFYm4dnWc1Qt5NtvYSaNcOP+u1T9qYdvdihz0PPSiiqn/+/3e7Jo4EaG7TubfWGUrMQ=="
             crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <!-- <script src="https://cdnjs.cloudflare.com/ajax/libs/popper.js/1.14.3/umd/popper.min.js" integrity="sha384-ZMP7rVo3mIykV+2+9J3UJ46jBk0WLaUAdn689aCwoqbBJiSnjAK/l8WvCWPIPm49" crossorigin="anonymous"></script>-->
-    <script src="https://stackpath.bootstrapcdn.com/bootstrap/4.1.3/js/bootstrap.min.js"
-            integrity="sha384-ChfqqxuZUCnJSK3+MXmPNIyE6ZbWh2IMqE241rYiqJxyMiZ6OW/JmZQ5stwEULTy"
-            crossorigin="anonymous"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/popper.js/1.12.9/umd/popper.min.js"
-            integrity="sha384-ApNbgh9B+Y1QKtv3Rn7W3mgPxhU9K/ScQsAP7hUibX39j7fakFPskvXusvfa0b4Q"
-            crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0-beta3/dist/js/bootstrap.bundle.min.js"
             integrity="sha384-JEW9xMcG8R+pH31jmWH6WWP0WintQrMb4s7ZOdauHnUtxwoG2vI5DkLtS3qm9Ekf"
             crossorigin="anonymous"></script>
@@ -531,4 +579,3 @@
 
     </body>
 </html>
-

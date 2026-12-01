@@ -339,6 +339,32 @@ O `simular_modelo` chega no mesmo deploy que a mudança do cálculo. Para ter o 
   contagens e a configuração de cada modelo. Guarde a saída: ela será a referência para a
   [migração para uma VM nova](migracao-nova-vm.md).
 
+### Commit seguinte a `f3be64d`: correção dos gráficos do mapa
+
+Ver [graficos.md](graficos.md).
+
+**O que muda para quem usa**
+
+- Os gráficos da janela da estação passam a aparecer e a fazer sentido com os dados já gravados: leituras com NaN, sem
+  hora ou no futuro são ignoradas, e cada período tem a sua agregação.
+- A aba "Modelo matemático" mostra só os modelos em produção daquela estação.
+- As janelas do mapa (balão, janela da estação, barra lateral) passam a caber em telas de celular.
+- Nada muda no que é gravado: NaN e infinito enviados pelas estações continuam sendo gravados (só texto não numérico
+  é descartado, como antes). Uma falha do sensor deixa de zerar o acumulado dos modelos: o relatório é ignorado pelo
+  modelo. Nenhum dado existente é apagado ou alterado.
+
+**Migrações:** nenhuma. **Passos específicos:** nenhum além do procedimento padrão. Nenhum arquivo estático mudou: o
+CSS novo fica dentro do `map.html`, então não é preciso `collectstatic`.
+
+**Conferências**
+
+- Antes do deploy, rode o diagnóstico de [graficos.md](graficos.md#9-como-investigar-um-gráfico-estranho) e guarde a
+  saída: ela mostra quantas leituras inválidas existem e em quais sensores.
+- Depois do deploy, no mapa: abrir uma estação, ver os gráficos de cada sensor em Dia e Total, e a aba dos modelos,
+  também num celular.
+- Na simulação antes e depois de outras entradas (`simular_modelo`), relatórios com NaN já gravado podem mudar de
+  resultado: antes o NaN entrava no cálculo, agora o relatório é ignorado pelo modelo. É esperado.
+
 ## Histórico de implantações
 
 Entradas movidas de [Atualizações pendentes](#atualizações-pendentes) depois de implantadas, da mais recente para a

@@ -216,6 +216,12 @@ Os próximos passos para rodar e comparar vários modelos (e, no futuro, modelos
 [Docs/sugestoes-e-melhorias.md](Docs/sugestoes-e-melhorias.md), e o registro do que já foi implementado, em
 [Docs/historico-de-implementacoes.md](Docs/historico-de-implementacoes.md).
 
+### Gráficos das estações
+
+O mapa (`/alertas/mapa`) mostra, ao clicar numa estação, os gráficos das leituras de cada sensor e dos modelos
+matemáticos dela. O funcionamento (recebimento, leituras válidas, períodos, rotas, desenho) e como investigar um gráfico
+estranho estão em [Docs/graficos.md](Docs/graficos.md).
+
 ### Produção
 
 O repositório não tem deploy automático. Enviar código ao GitHub **não altera** o servidor: a atualização é feita no

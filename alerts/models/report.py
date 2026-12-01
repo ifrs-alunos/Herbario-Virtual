@@ -43,10 +43,14 @@ class Report(BaseModel):
         sensor_data = {'t': None, 'rh': None, 'rain': None}
         sensor_data.update({nome: None for nome, _, _ in catalogo})
 
+        from alerts.charts import is_valid_value
+
         if hasattr(self, 'readings') and self.readings.exists():
             for reading in self.readings.select_related('sensor__type'):
                 nome = por_metrica.get((reading.sensor.type.metric or '').lower())
-                if nome and reading.value is not None:
+                # NaN e infinito (falha do sensor) contam como leitura ausente:
+                # o relatório fica sem a variável, e o modelo que a usa o ignora
+                if nome and is_valid_value(reading.value):
                     sensor_data[nome] = float(reading.value)
 
         return sensor_data
