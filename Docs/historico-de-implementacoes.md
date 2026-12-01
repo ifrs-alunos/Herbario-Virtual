@@ -73,6 +73,12 @@ modelos em teste e inativas. Decisões:
   processamento real). Mais que isso precisa rodar fora da requisição (item 8 das sugestões).
 - O comando `simular_modelo` passou a usar a mesma função de cópia (`copiar_para_simulacao`).
 
+**Arquivos de exemplo** para testar a aba (dados inventados, com o resultado esperado de cada noite):
+[simulacao-estacao-10min.csv](simulacao-estacao-10min.csv) (estação a cada 10 min, vírgula; uma noite favorável, uma
+com 30 min a 84 % de umidade e uma a 16,3 °C) e [simulacao-inmet-horario.CSV](simulacao-inmet-horario.CSV) (formato do
+INMET, horário em UTC; uma noite favorável, uma com uma hora seca, uma com 3 h sem dados e uma a 26 °C). O estrito
+alerta só na primeira noite de cada arquivo; o com tolerância, também na segunda.
+
 **Também:** campos novos no formulário do modelo e no admin; `resumo_dados` mostra lacuna e tolerância de cada modelo.
 
 **Testes:** [test_simulacao_csv.py](../alerts/tests/test_simulacao_csv.py) (30 testes: fórmulas, a regra em leituras

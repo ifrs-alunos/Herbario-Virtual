@@ -34,6 +34,9 @@ Docs/*
 !Docs/historico-de-implementacoes.md
 !Docs/migracao-nova-vm.md
 !Docs/graficos.md
+# Arquivos de exemplo para Painel → Alertas → Simular dados
+!Docs/simulacao-estacao-10min.csv
+!Docs/simulacao-inmet-horario.CSV
 # Configurações e memória de assistentes de código (Claude Code). A orientação para
 # quem desenvolve fica na documentação em Docs/ e no README.
 .claude/
