@@ -532,7 +532,9 @@ class ResumoDadosTests(BaseCalculo):
 
         texto = saida.getvalue()
         self.assertIn('alerts.Report 1', texto)
-        self.assertIn('alerts.MathModel 1', texto)
+        # O de setUp e os dois da ferrugem de 6 h, cadastrados pela migração alerts/0010
+        self.assertIn('alerts.MathModel {}'.format(MathModel.objects.count()), texto)
+        self.assertEqual(MathModel.objects.count(), 3)
         self.assertIn('variável t | dht_t, bmp_t, c, cs, k | padrão None', texto)
         self.assertIn('modelo {} Ferrugem | modo production'.format(self.modelo.pk), texto)
         self.assertIn("estações ['EST-1']", texto)

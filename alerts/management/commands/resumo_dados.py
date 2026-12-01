@@ -39,7 +39,8 @@ class Command(BaseCommand):
             self.stdout.write(" | ".join([
                 "modelo {} {}".format(m.pk, m.name),
                 "modo {} ativo {}".format(m.mode, m.is_active),
-                "regra {} janela {}".format(m.accumulation_rule, m.window_hours),
+                "regra {} janela {} lacuna {}h tolerância {}h".format(
+                    m.accumulation_rule, m.window_hours, m.max_report_gap_hours, m.interruption_tolerance_hours),
                 "limite {} intervalo {}h".format(m.alert_threshold, m.alert_cooldown_hours),
                 "fórmula {}".format(m.source_code),
                 "constantes {}".format(sorted(m.get_constants_dict().items())),

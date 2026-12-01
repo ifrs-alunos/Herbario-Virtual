@@ -1,0 +1,534 @@
+{% extends 'dashboard/dashboard.html' %}
+{% load static %}
+
+{% comment %}
+Painel → Alertas → Simular dados (dashboard/views/simulacao.py).
+1. O arquivo é lido assim que escolhido (simulate_data_analyze): a tela mostra as
+   colunas e já sugere qual é cada variável e a data/hora.
+2. Tempo: quantidade de leituras × intervalo = tempo total. Os três campos andam
+   juntos: mudar um recalcula o outro.
+3. Os modelos escolhidos rodam sobre as leituras, sem gravar nem enviar nada.
+{% endcomment %}
+
+{% block item %}
+<style>
+    .sim-card { border-color: #2c6b3a; }
+    .sim-card > .card-header { background-color: #2c6b3a; color: #fff; }
+    .sim-passo { font-weight: 700; color: #2c6b3a; }
+    .sim-previa { font-size: .8rem; }
+    .sim-previa td, .sim-previa th { white-space: nowrap; }
+    .sim-badge-nome { background: #2f9e48; }
+    .sim-badge-valores { background: #e8b45a; color: #3b2c00; }
+    .sim-modelo { border: 1px solid #cfe3cf; border-radius: .4rem; padding: .5rem .75rem; margin-bottom: .5rem; }
+    .sim-modelo small { color: #536e53; }
+    .sim-resumo td, .sim-resumo th { vertical-align: middle; }
+    #sim-grafico { min-height: 420px; }
+    @media (max-width: 575.98px) { #sim-grafico { min-height: 340px; } }
+</style>
+
+<div class="container-fluid px-0">
+    <h5 class="mb-1"><i class="fas fa-flask me-2"></i>Simular dados</h5>
+    <p class="text-muted mb-3">
+        Envie um arquivo CSV com dados climáticos e veja o que cada modelo matemático teria feito com eles.
+        A simulação usa o mesmo cálculo das estações, mas <strong>nada é gravado e nenhum alerta é enviado</strong>.
+    </p>
+
+    {% if erro %}
+    <div class="alert alert-danger"><i class="fas fa-exclamation-triangle me-2"></i>{{ erro }}</div>
+    {% endif %}
+
+    {% if resultados %}
+    {# ---------------------------------------------------------------- Resultados #}
+    <div class="card sim-card mb-4" id="resultados">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center">
+            <span><i class="fas fa-chart-line me-2"></i>Resultado da simulação</span>
+            <a class="btn btn-sm btn-light mt-1 mt-sm-0" href="{% url 'dashboard:simulate_data' %}">
+                <i class="fas fa-redo me-1"></i>Nova simulação
+            </a>
+        </div>
+        <div class="card-body">
+            <p class="mb-2">
+                <strong>{{ periodo.leituras }}</strong> leitura(s), de
+                <strong>{{ periodo.inicio|date:"d/m/Y H:i" }}</strong> a <strong>{{ periodo.fim|date:"d/m/Y H:i" }}</strong>
+                · intervalo de {{ periodo.intervalo_min|floatformat:"-2" }} min
+                · cerca de {{ periodo.total_horas|floatformat:"-1" }} h
+                · horários: {{ periodo.origem }}.
+            </p>
+            {% if colunas_usadas %}
+            <p class="text-muted small mb-3">
+                Variáveis do arquivo: {% for v in colunas_usadas %}<code>{{ v.name }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}.
+                As outras usam o valor padrão de cada uma, quando houver.
+            </p>
+            {% endif %}
+
+            {% for aviso in avisos %}
+            <div class="alert alert-warning py-2"><i class="fas fa-exclamation-circle me-1"></i>{{ aviso }}</div>
+            {% endfor %}
+
+            <h6 class="mt-3">Comparação dos modelos</h6>
+            <div class="table-responsive">
+                <table class="table table-sm table-striped sim-resumo">
+                    <thead>
+                        <tr>
+                            <th>Modelo</th>
+                            <th class="text-end">Alertas</th>
+                            <th>Primeiro alerta</th>
+                            <th class="text-end">Maior acumulado</th>
+                            <th class="text-end">Limite</th>
+                            <th class="text-end">Leituras favoráveis</th>
+                            <th class="text-end">Ignoradas</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for r in resultados %}
+                        <tr>
+                            <td>
+                                {{ r.modelo.name }}
+                                <br><small class="text-muted">{{ r.modelo.get_accumulation_rule_display }} · {{ r.modelo.get_mode_display }}</small>
+                            </td>
+                            <td class="text-end">
+                                {% if r.resumo.alertas %}<span class="badge bg-danger">{{ r.resumo.alertas }}</span>{% else %}0{% endif %}
+                            </td>
+                            <td>{{ r.resumo.primeiro_alerta|date:"d/m/Y H:i"|default:"—" }}</td>
+                            <td class="text-end">{{ r.resumo.max_acumulado|floatformat:3|default:"—" }}</td>
+                            <td class="text-end">{{ r.resumo.limite|default_if_none:"sem limite" }}</td>
+                            <td class="text-end">{{ r.resumo.favoraveis }} ({{ r.resumo.pct_favoraveis }}%)</td>
+                            <td class="text-end">{{ r.resumo.ignoradas }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="small text-muted">
+                <strong>Leituras favoráveis:</strong> fórmula acima de zero.
+                <strong>Ignoradas:</strong> sem alguma variável obrigatória da fórmula (célula vazia ou coluna não escolhida).
+                Um requisito não atendido zera o acumulado, como nas estações.
+            </p>
+
+            <h6 class="mt-4">Alertas que cada modelo teria disparado</h6>
+            <div class="row">
+                {% for r in resultados %}
+                <div class="col-md-6 mb-3">
+                    <div class="border rounded p-2 h-100">
+                        <strong>{{ r.modelo.name }}</strong>
+                        {% if r.alertas %}
+                        <ul class="mb-0 mt-1 small">
+                            {% for a in r.alertas %}
+                            <li>{{ a.hora|date:"d/m/Y H:i" }} — acumulado {{ a.acumulado|floatformat:3 }}</li>
+                            {% endfor %}
+                        </ul>
+                        {% else %}
+                        <p class="mb-0 mt-1 small text-muted">Nenhum alerta no período.</p>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+
+            <h6 class="mt-3">Acumulado de cada modelo ao longo do tempo</h6>
+            <div class="mb-2">
+                <label class="form-label small mb-1" for="sim-serie">Mostrar com</label>
+                <select id="sim-serie" class="form-select form-select-sm w-auto d-inline-block">
+                    <option value="">Só os modelos</option>
+                </select>
+            </div>
+            <div id="sim-grafico"></div>
+            <p class="small text-muted mt-1">
+                Uma faixa por modelo, cada uma na sua escala. Linha cheia: acumulado. Tracejada: limite de alerta.
+                Losangos vermelhos: alertas.
+            </p>
+
+            <button type="button" class="btn btn-outline-success btn-sm" id="sim-baixar">
+                <i class="fas fa-download me-1"></i>Baixar o resultado por leitura (CSV)
+            </button>
+        </div>
+    </div>
+    {{ grafico|json_script:"sim-dados" }}
+    {% endif %}
+
+    {# ------------------------------------------------------------------ Formulário #}
+    <form method="post" enctype="multipart/form-data" id="sim-form" {% if resultados %}class="d-none"{% endif %}>
+        {% csrf_token %}
+
+        <div class="card sim-card mb-3">
+            <div class="card-header"><span class="sim-passo text-white">1.</span> Arquivo CSV</div>
+            <div class="card-body">
+                <input type="file" name="arquivo" id="sim-arquivo" class="form-control" accept=".csv,.txt,text/csv" required>
+                <small class="form-text text-muted">
+                    Uma linha por leitura, com cabeçalho. Separador vírgula, ponto e vírgula ou tabulação; vírgula decimal
+                    aceita. Arquivos do INMET podem ser enviados como baixados. Até {{ max_mb }} MB e {{ max_leituras }} leituras.
+                </small>
+                <div id="sim-analise" class="mt-3"></div>
+            </div>
+        </div>
+
+        <div id="sim-etapas" class="d-none">
+            <div class="card sim-card mb-3">
+                <div class="card-header"><span class="sim-passo text-white">2.</span> Colunas do arquivo</div>
+                <div class="card-body">
+                    <p class="small text-muted">
+                        O sistema sugeriu as colunas pelo nome e, quando o nome não dizia, pelos valores. Confira e corrija
+                        se for preciso. Variável sem coluna usa o valor padrão dela; se for obrigatória, o modelo que a usa
+                        ignora as leituras.
+                    </p>
+                    <div class="row g-3" id="sim-colunas">
+                        <div class="col-md-6">
+                            <label class="form-label" for="col_data">Data/hora</label>
+                            <select class="form-select sim-col" name="col_data" id="col_data"></select>
+                            <div class="small mt-1" id="motivo_data"></div>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="col_hora">Hora (se estiver em outra coluna)</label>
+                            <select class="form-select sim-col" name="col_hora" id="col_hora"></select>
+                            <div class="form-check mt-1">
+                                <input class="form-check-input" type="checkbox" name="utc" id="sim-utc">
+                                <label class="form-check-label small" for="sim-utc">Horários em UTC (converter para o horário de Brasília)</label>
+                            </div>
+                        </div>
+                        {% for v in variaveis %}
+                        <div class="col-md-6">
+                            <label class="form-label" for="col_{{ v.name }}">
+                                <code>{{ v.name }}</code> · {{ v.label }}{% if v.unit %} ({{ v.unit }}){% endif %}
+                                {% if v.obrigatoria %}<span class="text-muted small">— obrigatória nas fórmulas</span>{% endif %}
+                            </label>
+                            <select class="form-select sim-col sim-var" name="col_{{ v.name }}" id="col_{{ v.name }}" data-var="{{ v.name }}"></select>
+                            <div class="small mt-1" id="motivo_{{ v.name }}"></div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+
+            <div class="card sim-card mb-3">
+                <div class="card-header"><span class="sim-passo text-white">3.</span> Tempo que o arquivo representa</div>
+                <div class="card-body">
+                    <div id="sim-horarios-escolha" class="mb-3 d-none">
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" name="horarios" id="horarios-arquivo" value="arquivo" checked>
+                            <label class="form-check-label" for="horarios-arquivo">Usar as datas e horas do arquivo</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" name="horarios" id="horarios-fixo" value="fixo">
+                            <label class="form-check-label" for="horarios-fixo">Ignorar as datas do arquivo e usar um intervalo fixo</label>
+                        </div>
+                        <div class="small text-muted mt-1" id="sim-datas-info"></div>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-sm-6 col-lg-3">
+                            <label class="form-label" for="sim-quantidade">Quantidade de leituras</label>
+                            <input type="number" class="form-control" name="quantidade" id="sim-quantidade" min="1" step="1" required>
+                            <small class="text-muted" id="sim-quantidade-ajuda"></small>
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <label class="form-label" for="sim-intervalo">Intervalo entre leituras (min)</label>
+                            <input type="number" class="form-control sim-fixo" name="intervalo_min" id="sim-intervalo" min="0.1" step="any" value="60">
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <label class="form-label" for="sim-total">Tempo total (horas)</label>
+                            <input type="number" class="form-control sim-fixo" name="total_horas" id="sim-total" min="0.01" step="any">
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <label class="form-label" for="sim-inicio">Primeira leitura</label>
+                            <input type="datetime-local" class="form-control sim-fixo" name="inicio" id="sim-inicio">
+                        </div>
+                    </div>
+                    <small class="form-text text-muted d-block mt-2">
+                        Tempo total = quantidade × intervalo: mudar um recalcula o outro. Uma quantidade menor que o arquivo
+                        usa só as primeiras linhas.
+                    </small>
+                </div>
+            </div>
+
+            <div class="card sim-card mb-3">
+                <div class="card-header"><span class="sim-passo text-white">4.</span> Modelos a testar</div>
+                <div class="card-body">
+                    {% if modelos %}
+                    <div class="mb-2">
+                        <button type="button" class="btn btn-link btn-sm p-0 me-3" id="sim-todos">Marcar todos</button>
+                        <button type="button" class="btn btn-link btn-sm p-0" id="sim-nenhum">Desmarcar todos</button>
+                    </div>
+                    {% for m in modelos %}
+                    <div class="sim-modelo form-check">
+                        <input class="form-check-input ms-0 me-2" type="checkbox" name="modelos" value="{{ m.pk }}" id="modelo-{{ m.pk }}" {% if m.is_active %}checked{% endif %}>
+                        <label class="form-check-label" for="modelo-{{ m.pk }}">
+                            <strong>{{ m.name }}</strong>
+                            <span class="badge {% if m.is_test %}bg-info text-dark{% else %}bg-success{% endif %}">{{ m.get_mode_display }}</span>
+                            {% if not m.is_active %}<span class="badge bg-secondary">Inativo</span>{% endif %}
+                            <br>
+                            <small>
+                                {% if m.disease %}{{ m.disease.name_disease }} · {% endif %}{{ m.get_accumulation_rule_display }}
+                                · limite {{ m.alert_threshold|default_if_none:"—" }}
+                                · <code>{{ m.source_code|truncatechars:90 }}</code>
+                            </small>
+                        </label>
+                    </div>
+                    {% endfor %}
+                    {% else %}
+                    <div class="alert alert-info mb-0">Nenhum modelo matemático cadastrado.</div>
+                    {% endif %}
+                    <small class="form-text text-muted d-block">
+                        Até {{ max_passos }} leituras × modelos por simulação. Pode levar alguns segundos.
+                    </small>
+                </div>
+            </div>
+
+            <button type="submit" class="btn btn-success" id="sim-enviar">
+                <i class="fas fa-play me-1"></i>Simular
+            </button>
+            <span class="ms-2 text-muted d-none" id="sim-rodando"><i class="fas fa-spinner fa-spin me-1"></i>Simulando...</span>
+        </div>
+    </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.plot.ly/plotly-2.14.0.min.js"></script>
+<script>
+(function () {
+    'use strict';
+
+    const urlAnalise = "{% url 'dashboard:simulate_data_analyze' %}";
+    const csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
+    let analise = null;
+
+    function el(id) { return document.getElementById(id); }
+    function esc(texto) {
+        const d = document.createElement('div');
+        d.textContent = texto == null ? '' : String(texto);
+        return d.innerHTML;
+    }
+    function num(v) { return v === '' || v == null ? null : Number(String(v).replace(',', '.')); }
+    function arred(v, casas) { const f = Math.pow(10, casas); return Math.round(v * f) / f; }
+
+    // ---------------------------------------------------------------- Arquivo
+    const arquivo = el('sim-arquivo');
+    if (arquivo) {
+        arquivo.addEventListener('change', async function () {
+            el('sim-etapas').classList.add('d-none');
+            const caixa = el('sim-analise');
+            if (!arquivo.files.length) { caixa.innerHTML = ''; return; }
+            caixa.innerHTML = '<span class="text-muted"><i class="fas fa-spinner fa-spin me-1"></i>Lendo o arquivo...</span>';
+            const dados = new FormData();
+            dados.append('arquivo', arquivo.files[0]);
+            try {
+                const resposta = await fetch(urlAnalise, {method: 'POST', body: dados, headers: {'X-CSRFToken': csrf}});
+                const json = await resposta.json();
+                if (!resposta.ok) { throw new Error(json.erro || 'Não foi possível ler o arquivo.'); }
+                analise = json;
+                mostrarAnalise();
+            } catch (e) {
+                caixa.innerHTML = '<div class="alert alert-danger mb-0">' + esc(e.message) + '</div>';
+            }
+        });
+    }
+
+    function mostrarAnalise() {
+        const a = analise;
+        const cab = a.colunas.map(c => '<th>' + esc(c.nome) + '</th>').join('');
+        const linhas = a.previa.map(l => '<tr>' + a.colunas.map((c, i) => '<td>' + esc(l[i]) + '</td>').join('') + '</tr>').join('');
+        el('sim-analise').innerHTML =
+            '<div class="alert alert-success py-2 mb-2"><i class="fas fa-check me-1"></i>' +
+            '<strong>' + a.total_linhas + '</strong> linha(s) de dados, ' + a.colunas.length + ' coluna(s). ' +
+            'Separador "' + esc(a.separador) + '"' + (a.virgula_decimal ? ', vírgula decimal' : '') +
+            (a.linha_cabecalho && a.linha_cabecalho > 1 ? ', cabeçalho na linha ' + a.linha_cabecalho + ' (as anteriores foram puladas)' : '') +
+            '.</div>' +
+            '<div class="table-responsive"><table class="table table-sm table-bordered sim-previa mb-0"><thead><tr>' + cab +
+            '</tr></thead><tbody>' + linhas + '</tbody></table></div>' +
+            '<small class="text-muted">Primeiras linhas do arquivo.</small>';
+
+        // Colunas
+        const opcoes = '<option value="">— não usar —</option>' +
+            a.colunas.map(c => '<option value="' + c.indice + '">' + esc(c.nome) +
+                (c.exemplos.length ? ' (ex.: ' + esc(c.exemplos[0]) + ')' : '') + '</option>').join('');
+        document.querySelectorAll('.sim-col').forEach(s => { s.innerHTML = opcoes; });
+
+        document.querySelectorAll('.sim-var').forEach(function (s) {
+            const sug = a.sugestoes[s.dataset.var];
+            const motivo = el('motivo_' + s.dataset.var);
+            if (sug) {
+                s.value = String(sug.coluna);
+                motivo.innerHTML = sug.motivo === 'nome'
+                    ? '<span class="badge sim-badge-nome">identificada pelo nome</span>'
+                    : '<span class="badge sim-badge-valores">sugerida pelos valores — confira</span>';
+            } else {
+                s.value = '';
+                motivo.innerHTML = '<span class="text-muted">não identificada</span>';
+            }
+        });
+        el('col_data').value = a.data.coluna == null ? '' : String(a.data.coluna);
+        el('col_hora').value = a.data.hora_coluna == null ? '' : String(a.data.hora_coluna);
+        el('sim-utc').checked = !!a.data.utc;
+        el('motivo_data').innerHTML = a.data.coluna == null
+            ? '<span class="text-muted">nenhuma coluna de data encontrada: use um intervalo fixo</span>'
+            : '<span class="badge sim-badge-nome">identificada</span>';
+
+        // Tempo
+        const q = el('sim-quantidade');
+        q.max = a.total_linhas;
+        q.value = a.total_linhas;
+        el('sim-quantidade-ajuda').textContent = 'O arquivo tem ' + a.total_linhas + ' linha(s).';
+        if (a.intervalo_min) { el('sim-intervalo').value = a.intervalo_min; }
+        if (a.inicio) {
+            el('sim-inicio').value = a.inicio;
+        } else if (!el('sim-inicio').value) {
+            const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+            const p = n => String(n).padStart(2, '0');
+            el('sim-inicio').value = hoje.getFullYear() + '-' + p(hoje.getMonth() + 1) + '-' + p(hoje.getDate()) + 'T00:00';
+        }
+        atualizarTotal();
+        atualizarModoHorarios();
+        el('sim-etapas').classList.remove('d-none');
+    }
+
+    // ---------------------------------------------------------------- Tempo
+    function usandoDatas() {
+        return el('col_data').value !== '' && el('horarios-arquivo').checked;
+    }
+
+    function atualizarModoHorarios() {
+        const temData = el('col_data').value !== '';
+        el('sim-horarios-escolha').classList.toggle('d-none', !temData);
+        const datas = usandoDatas();
+        document.querySelectorAll('.sim-fixo').forEach(c => { c.readOnly = datas; });
+        el('sim-inicio').required = !datas;
+        if (temData && analise) {
+            el('sim-datas-info').textContent = analise.inicio
+                ? 'No arquivo: de ' + analise.inicio.replace('T', ' ') + ' a ' + analise.fim.replace('T', ' ') +
+                  (analise.intervalo_min ? ', uma leitura a cada ' + analise.intervalo_min + ' min (mediana)' : '') + '.'
+                : 'As datas serão lidas na simulação.';
+        }
+    }
+
+    function atualizarTotal() {
+        const q = num(el('sim-quantidade').value), i = num(el('sim-intervalo').value);
+        if (q && i) { el('sim-total').value = arred(q * i / 60, 3); }
+    }
+    function atualizarIntervalo() {
+        const q = num(el('sim-quantidade').value), t = num(el('sim-total').value);
+        if (q && t) { el('sim-intervalo').value = arred(t * 60 / q, 3); }
+    }
+
+    if (el('sim-form')) {
+        el('sim-quantidade').addEventListener('input', atualizarTotal);
+        el('sim-intervalo').addEventListener('input', atualizarTotal);
+        el('sim-total').addEventListener('input', atualizarIntervalo);
+        el('col_data').addEventListener('change', atualizarModoHorarios);
+        el('horarios-arquivo').addEventListener('change', atualizarModoHorarios);
+        el('horarios-fixo').addEventListener('change', atualizarModoHorarios);
+
+        const marcar = v => document.querySelectorAll('[name=modelos]').forEach(c => { c.checked = v; });
+        if (el('sim-todos')) {
+            el('sim-todos').addEventListener('click', () => marcar(true));
+            el('sim-nenhum').addEventListener('click', () => marcar(false));
+        }
+
+        el('sim-form').addEventListener('submit', function (ev) {
+            if (!document.querySelector('[name=modelos]:checked')) {
+                ev.preventDefault();
+                alert('Escolha pelo menos um modelo.');
+                return;
+            }
+            el('sim-enviar').disabled = true;
+            el('sim-rodando').classList.remove('d-none');
+        });
+    }
+
+    // ---------------------------------------------------------------- Resultado
+    const fonte = el('sim-dados');
+    if (!fonte) { return; }
+    const dados = JSON.parse(fonte.textContent);
+    const cores = ['#2f9e48', '#1f6fb2', '#c2410c', '#7c3aed', '#0f766e', '#b45309', '#be185d', '#4d7c0f'];
+    const tipo = dados.x.length > 4000 ? 'scattergl' : 'scatter';
+
+    const serie = el('sim-serie');
+    dados.variaveis.forEach(function (v, i) {
+        const o = document.createElement('option');
+        o.value = i;
+        o.textContent = v.rotulo + (v.unidade ? ' (' + v.unidade + ')' : '');
+        serie.appendChild(o);
+    });
+    const temperatura = dados.variaveis.findIndex(v => v.nome === 't');
+    if (temperatura >= 0) { serie.value = temperatura; }
+
+    function desenhar() {
+        const estreita = window.innerWidth < 576;
+        const extra = serie.value === '' ? null : dados.variaveis[Number(serie.value)];
+        const n = dados.modelos.length + (extra ? 1 : 0);
+        const vao = 0.08;
+        const altura = (1 - vao * (n - 1)) / n;
+        const traces = [];
+        const layout = {
+            autosize: true, height: Math.max(380, 220 * n), showlegend: false,
+            legend: {orientation: 'h', y: -0.12},
+            margin: estreita ? {t: 20, l: 45, r: 10, b: 40} : {t: 20, l: 60, r: 20, b: 50},
+            xaxis: {anchor: 'y', automargin: true},
+            hovermode: 'x unified',
+        };
+        let eixo = 0;
+        layout.annotations = [];
+        // Cada modelo numa faixa, com o nome dele no topo da faixa
+        function novoEixo(titulo, rotulo) {
+            eixo += 1;
+            const nome = eixo === 1 ? 'yaxis' : 'yaxis' + eixo;
+            const topo = 1 - (eixo - 1) * (altura + vao);
+            layout[nome] = {domain: [topo - altura, topo], title: {text: titulo, font: {size: 11}}, automargin: true};
+            layout.annotations.push({text: '<b>' + esc(rotulo) + '</b>', xref: 'paper', yref: 'paper', x: 0, y: topo,
+                xanchor: 'left', yanchor: 'bottom', showarrow: false, font: {size: 11, color: '#263326'}});
+            return eixo === 1 ? 'y' : 'y' + eixo;
+        }
+        dados.modelos.forEach(function (m, i) {
+            const y = novoEixo(estreita ? '' : 'Acumulado', m.nome + (m.limite != null ? ' · limite ' + m.limite : ''));
+            const cor = cores[i % cores.length];
+            traces.push({x: dados.x, y: m.acumulado, name: m.nome, type: tipo, mode: 'lines',
+                line: {color: cor, width: 2}, yaxis: y, connectgaps: false});
+            if (m.limite != null) {
+                traces.push({x: [dados.x[0], dados.x[dados.x.length - 1]], y: [m.limite, m.limite], yaxis: y,
+                    name: 'Limite: ' + m.nome, type: 'scatter', mode: 'lines', showlegend: false,
+                    line: {color: cor, dash: 'dash', width: 1}, hoverinfo: 'skip'});
+            }
+            const ax = [], ay = [];
+            m.alerta.forEach(function (a, k) { if (a) { ax.push(dados.x[k]); ay.push(m.acumulado[k]); } });
+            if (ax.length) {
+                traces.push({x: ax, y: ay, yaxis: y, name: 'Alerta: ' + m.nome, type: 'scatter', mode: 'markers',
+                    marker: {color: '#d42027', size: 9, symbol: 'diamond'}, showlegend: false});
+            }
+        });
+        if (extra) {
+            const y = novoEixo(extra.unidade || extra.nome, extra.rotulo);
+            traces.push({x: dados.x, y: extra.y, name: extra.rotulo, type: tipo, mode: 'lines',
+                line: {color: '#6b7280', width: 1.5}, yaxis: y});
+        }
+        // Todos os gráficos compartilham o eixo do tempo
+        for (let k = 2; k <= eixo; k++) { layout['yaxis' + k].anchor = 'x'; }
+        layout.xaxis.anchor = eixo === 1 ? 'y' : 'y' + eixo;
+        Plotly.react('sim-grafico', traces, layout, {responsive: true, displaylogo: false});
+    }
+    serie.addEventListener('change', desenhar);
+    desenhar();
+
+    // CSV com uma linha por leitura: variáveis e, para cada modelo, valor, acumulado e alerta
+    el('sim-baixar').addEventListener('click', function () {
+        const cel = v => {
+            if (v == null) { return ''; }
+            const s = String(v);
+            return /[",;\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+        };
+        const cab = ['hora'].concat(dados.variaveis.map(v => v.nome));
+        dados.modelos.forEach(m => { cab.push(m.nome + ' - valor', m.nome + ' - acumulado', m.nome + ' - alerta'); });
+        const linhas = [cab.map(cel).join(',')];
+        dados.x.forEach(function (x, k) {
+            const l = [x].concat(dados.variaveis.map(v => v.y[k]));
+            dados.modelos.forEach(m => { l.push(m.valor[k], m.acumulado[k], m.alerta[k] ? 'sim' : ''); });
+            linhas.push(l.map(cel).join(','));
+        });
+        const blob = new Blob(['﻿' + linhas.join('\n')], {type: 'text/csv;charset=utf-8'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'simulacao.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    });
+})();
+</script>
+{% endblock %}

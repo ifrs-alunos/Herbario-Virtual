@@ -31,7 +31,6 @@ from django.utils import timezone
 from freezegun import freeze_time
 
 from alerts.models import AlertHistory, MathModel, Report, Station
-from alerts.models.mathmodel_requirement import MathModelRequirement
 
 
 class _DesfazSimulacao(Exception):
@@ -161,29 +160,10 @@ class Command(BaseCommand):
         return linhas, alertas
 
     def _copiar(self, original, estacoes):
-        """Modelo temporário em teste, com as mesmas constantes, requisitos e fórmula"""
+        """Modelo temporário em teste e inativo (o processamento normal nunca o pega)"""
+        from alerts.simulacao_csv import copiar_para_simulacao
 
-        copia = MathModel.objects.get(pk=original.pk)
-        copia.pk = None
-        copia.name = "[simulação] {}".format(original.name)[:100]
-        copia.mode = MathModel.Mode.TEST
-        # Inativo: o processamento normal das estações nunca o pega
-        copia.is_active = False
-        copia.save()
-
-        copia.stations.set(estacoes)
-
-        for constante in original.constant_set.all():
-            constante.pk = None
-            constante.mathmodel = copia
-            constante.save()
-
-        for vinculo in MathModelRequirement.objects.filter(math_model=original):
-            vinculo.pk = None
-            vinculo.math_model = copia
-            vinculo.save()
-
-        return copia
+        return copiar_para_simulacao(original, estacoes)
 
     # --- Saída -----------------------------------------------------------------
 

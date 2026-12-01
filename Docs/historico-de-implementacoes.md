@@ -14,6 +14,73 @@ tomadas no caminho (o que se escolheu não fazer, e por quê) também entram.
 
 ---
 
+## 30/11/2026: modelo da ferrugem de 6 h e aba "Simular dados" (commit seguinte a `eeb6cfd`)
+
+**Modelo da ferrugem-asiática pela premissa das 6 horas.** Alerta quando a temperatura fica entre 17 e 25 °C e a
+umidade acima de 85 % durante 6 horas seguidas. Cadastrado pela migração `alerts/0010` em **duas versões, em modo de
+teste**, para medir o acerto ao lado dos outros modelos sem enviar nada:
+
+| Modelo | Fórmula (0 a 1) | Interrupção tolerada |
+|---|---|---|
+| Ferrugem asiática - 6 h favoráveis (estrito) | 1 se 17 ≤ t ≤ 25 e rh > 85; senão 0 | 0 (uma leitura fora zera) |
+| Ferrugem asiática - 6 h favoráveis (com tolerância) | produto de dois fatores: temperatura (1 na faixa, caindo em linha reta até 0 a 1 °C fora dela, constante `mt`) e umidade (1 acima de 85 %, caindo até 0 em 82 %, constante `mh`) | 1 hora |
+
+Os dois: regra **Horas favoráveis seguidas**, limite 6 (horas), sem horas mínimas extras, intervalo entre alertas de
+6 h, maior intervalo sem dados de 2 h, doença ferrugem-asiática (procurada pelo nome) e as estações dos modelos ativos
+dessa doença (ou todas, se não houver). Constantes `tmin`, `tmax`, `ur` (e `mt`, `mh`) editáveis no painel.
+
+O "com tolerância" é a resposta a "contabilizar variações naturais": sensores de umidade baratos (DHT) erram alguns
+pontos perto da saturação, e uma rajada ou uma leitura isolada não seca a folha. Por isso, perto dos limites a leitura
+conta só parte do tempo, em vez de zerar, e uma interrupção curta pausa a contagem. Os valores das margens (1 °C, 3
+pontos, 1 hora) são um ponto de partida para os pesquisadores calibrarem, não um resultado de pesquisa.
+
+**Regra de acumulação nova, "Horas favoráveis seguidas"** (`MathModel._consecutive_hours_value`), disponível para
+qualquer modelo. Mede tempo pela **hora dos relatórios**, não pela quantidade: o mesmo clima dá o mesmo número numa
+estação que envia a cada 10 min e numa que envia de hora em hora (resolve, para os modelos que a usam, o problema da
+frequência de envio). É a integral da fórmula no tempo pela regra do trapézio: o intervalo entre dois relatórios
+favoráveis seguidos soma Δt × média dos dois valores. Com fórmula 0/1, são as horas entre o primeiro e o último
+relatório favorável (7 leituras horárias = 6 h). Lacuna maior que **Maior intervalo sem dados** recomeça do zero;
+relatório desfavorável dentro da **Interrupção tolerada** pausa em vez de zerar; relatório repetido ou fora de ordem não
+soma. Campos novos no modelo (`max_report_gap_hours`, `interruption_tolerance_hours`) e na `ConditionWindow`
+(`last_report_time`, `last_value`, `last_favorable_report`), migração `alerts/0009`.
+
+Consequência a conhecer: com 6 h de limite e 6 h de intervalo entre alertas, num período longo e contínuo de condições
+favoráveis o modelo alerta às 6 h e depois às 18 h (às 12 h o alerta anterior ainda está dentro do intervalo, e a
+contagem zera).
+
+**Aba "Simular dados"** (Painel → Alertas), em [dashboard/views/simulacao.py](../dashboard/views/simulacao.py) e
+[simulate_data.html](../dashboard/templates/dashboard/simulate_data.html):
+
+1. Envia um CSV. O sistema descobre separador, linha do cabeçalho (pula os metadados do INMET), vírgula decimal e
+   codificação, e sugere a coluna de cada variável das fórmulas e da data/hora: pelo nome (português ou inglês,
+   descartando máxima, mínima, orvalho...) e, se o nome não disser, pelos valores. Data e hora em colunas separadas e
+   hora UTC (INMET) são reconhecidas. Tudo pode ser corrigido na tela.
+2. Tempo: quantidade de leituras, intervalo e tempo total (mudar um recalcula o outro), e a primeira leitura; ou as
+   datas do próprio arquivo.
+3. Escolhe os modelos (qualquer um, em produção ou teste, ativo ou não).
+4. Mostra a comparação (alertas, primeiro alerta, maior acumulado, leituras favoráveis e ignoradas), os alertas de cada
+   modelo, um gráfico com uma faixa por modelo (e uma variável do arquivo) e baixa o resultado por leitura em CSV.
+
+O motor ([alerts/simulacao_csv.py](../alerts/simulacao_csv.py)) roda cada modelo pelo mesmo
+`MathModel.process_accumulation` das estações, numa transação desfeita no fim, com uma estação temporária e cópias dos
+modelos em teste e inativas. Decisões:
+
+- **Sem freezegun na tela.** O servidor roda o `runserver`, com várias threads; congelar o relógio do processo mudaria
+  a hora dos relatórios reais que chegassem durante a simulação. O modelo ganhou um relógio próprio (`MathModel.now()`,
+  `_clock`), que só a cópia da simulação troca. Pelo mesmo motivo o Telegram não é bloqueado com `patch` (as cópias em
+  teste já não enviam), e os `print` e logs do processamento são calados só na thread da simulação.
+- **Limite de 20 mil leituras × modelos por simulação** (~30 s; cada passo faz as mesmas 3 consultas ao banco do
+  processamento real). Mais que isso precisa rodar fora da requisição (item 8 das sugestões).
+- O comando `simular_modelo` passou a usar a mesma função de cópia (`copiar_para_simulacao`).
+
+**Também:** campos novos no formulário do modelo e no admin; `resumo_dados` mostra lacuna e tolerância de cada modelo.
+
+**Testes:** [test_simulacao_csv.py](../alerts/tests/test_simulacao_csv.py) (30 testes: fórmulas, a regra em leituras
+horárias e de 10 min, interrupções, margens, lacunas, reenvio, intervalo entre alertas, caminho real das estações,
+leitura de CSV do INMET e genéricos, a tela e as permissões). `test_calculo_generalizado` ajustado à contagem de
+modelos. Suíte: 449 testes, só os 3 erros de importação já existentes (`test_math_model`, `test_requirements`,
+`whatsapp_messages`). Tela conferida no WebKit a 1366 e 390 px com um CSV no formato do INMET.
+
 ## 30/11/2026: correção dos gráficos do mapa (`ca38456`)
 
 Gráficos que não apareciam ou apareciam sem sentido em produção. Os problemas foram reproduzidos com dados de teste

@@ -7,6 +7,7 @@ from .culture import *
 from .management_views import *
 from .ai_models import *
 from .interest_points import *
+from .simulacao import SimulateDataView, simulate_data_analyze
 
 __all__ = [
     'MathModelListView',

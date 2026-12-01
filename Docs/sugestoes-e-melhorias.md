@@ -28,12 +28,13 @@ futuro), comparar os resultados e chegar ao modelo que funciona melhor.
 | 10 | [Requisito não atendido zera o acumulado](#10-requisito-não-atendido-zera-o-acumulado) | ✅ Decidido e implementado (30/11/2026) |
 | 11 | [Campos do modelo matemático sem efeito](#11-campos-sem-efeito-no-modelo-matemático) | Proposto |
 | 12 | [Qualidade dos dados das estações](#12-qualidade-dos-dados-das-estações) | Aberto, depende do firmware e dos pesquisadores |
-| 13 | [Simulação pelo painel](#13-simulação-pelo-painel) | Proposto |
+| 13 | [Simulação pelo painel](#13-simulação-pelo-painel) | ✅ Implementado com arquivo CSV (30/11/2026); com o histórico das estações, proposto |
 | 14 | [Variáveis pelo painel](#14-variáveis-pelo-painel) | Proposto |
-| 15 | [Mais regras de acumulação](#15-mais-regras-de-acumulação) | Proposto, conforme os modelos pedirem |
+| 15 | [Mais regras de acumulação](#15-mais-regras-de-acumulação) | "Horas favoráveis seguidas" implementada (30/11/2026); outras conforme os modelos pedirem |
 | 16 | [Erros pequenos encontrados na verificação](#16-erros-pequenos-encontrados-na-verificação) | Proposto |
 | 17 | [Backup automático e logs persistentes](#17-backup-automático-e-logs-persistentes) | Proposto, junto com a migração de VM |
 | 18 | [Gráficos: dados inválidos no banco e cor dos marcadores](#18-gráficos-dados-inválidos-no-banco-e-cor-dos-marcadores) | Proposto |
+| 19 | [Calibrar os modelos da ferrugem de 6 h](#19-calibrar-os-modelos-da-ferrugem-de-6-h) | Em teste desde 30/11/2026, aguardando os pesquisadores |
 
 ## 1. Modo de teste por modelo
 
@@ -236,9 +237,18 @@ modelos:
 
 ## 13. Simulação pelo painel
 
-Hoje a simulação é um comando. Uma tela no painel (escolher modelo, estação e período, ver os alertas e baixar o CSV)
-permitiria que a equipe de pesquisa a usasse sem acesso ao servidor. Para períodos longos, precisa rodar fora da
-requisição (item 8).
+**Implementado com arquivo CSV em 30/11/2026:** Painel → Alertas → **Simular dados**. Envia um CSV de dados climáticos
+(inclusive o do INMET, como baixado), o sistema sugere as colunas, escolhe-se o tempo (quantidade × intervalo = total,
+ou as datas do arquivo) e os modelos, e vê-se a comparação, os alertas, o gráfico e o CSV por leitura. Nada é gravado
+nem enviado. Código em [alerts/simulacao_csv.py](../alerts/simulacao_csv.py); detalhes e decisões em
+[historico-de-implementacoes.md](historico-de-implementacoes.md).
+
+Ainda proposto:
+
+- simular pelo painel também sobre o **histórico de uma estação** (o que o comando `simular_modelo` faz), reaproveitando
+  a mesma tela de resultados;
+- tirar a simulação de dentro da requisição (item 8), para passar do limite atual de 20 mil leituras × modelos (~30 s).
+  Até lá, arquivos maiores precisam ser divididos.
 
 ## 14. Variáveis pelo painel
 
@@ -247,7 +257,11 @@ equipe de pesquisa, mostrando também quais tipos de sensor não alimentam nenhu
 
 ## 15. Mais regras de acumulação
 
-Hoje há quatro regras (soma até o limite, valor do relatório, soma e média das últimas N horas). Outras podem ser
+**30/11/2026:** implementada **Horas favoráveis seguidas** (integral da fórmula de 0 a 1 no tempo, pela hora dos
+relatórios, com lacuna máxima e interrupção tolerada), usada pelos modelos do item 19. Ela não depende da frequência de
+envio da estação, o que resolve o problema 12 para os modelos que a usam.
+
+Antes dela havia quatro regras (soma até o limite, valor do relatório, soma e média das últimas N horas). Outras podem ser
 necessárias para modelos futuros, como soma diária (graus-dia, zerando à meia-noite), horas consecutivas acima de um
 valor ou máximo da janela. Cada regra nova é um trecho isolado em `MathModel._accumulated_value`, com teste.
 
@@ -280,3 +294,19 @@ Pendências da correção dos gráficos de 30/11/2026 (ver [graficos.md](grafico
   limite.
 - **"Baixar dados" e `/alertas/visualizar/graficos`** não foram revisados e podem ter os mesmos problemas de NaN e de
   leituras sem hora.
+
+## 19. Calibrar os modelos da ferrugem de 6 h
+
+Dois modelos em **teste** desde 30/11/2026 (migração `alerts/0010`), pela premissa "17 a 25 °C e umidade acima de 85 %
+durante 6 horas seguidas": um **estrito** e um **com tolerância** a variações naturais (margens de 1 °C e 3 pontos de
+umidade que contam parte do tempo, e interrupção de até 1 hora que pausa em vez de zerar). Detalhes em
+[historico-de-implementacoes.md](historico-de-implementacoes.md).
+
+Para levar com os pesquisadores:
+
+- as margens e a tolerância (1 °C, 3 pontos, 1 h) são um ponto de partida, não um resultado de pesquisa;
+- a umidade de 85 % é um substituto do molhamento foliar; se as estações ganharem sensor de molhamento, ele pode entrar
+  como variável;
+- com 6 h de limite e 6 h de intervalo entre alertas, um período contínuo e longo dá alerta às 6 h e às 18 h;
+- **medir o acerto** de cada modelo depende de saber quando a doença apareceu de fato (item 3, adiado). Até lá, a
+  comparação é entre os modelos (quantos alertas, quando) e com a percepção da equipe no campo.

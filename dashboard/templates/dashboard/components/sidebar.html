@@ -250,6 +250,15 @@
                     </li>
                     {% endif %}
 
+                    <!-- Simulação dos modelos com dados de um arquivo CSV (nada é gravado nem enviado) -->
+                    {% if perms.alerts.view_mathmodel %}
+                    <li class="list-group-item">
+                        <a id="{% if link == 'simulate_data' %}selected-link{% endif %}" href="{% url 'dashboard:simulate_data' %}">
+                            Simular dados
+                        </a>
+                    </li>
+                    {% endif %}
+
                     <!-- Pontos de interesse -->
                     <li class="list-group-item">
                         <a id="{% if link == 'interest_point_list' %}selected-link{% endif %}" href="{% url 'dashboard:interest_point_list' %}">

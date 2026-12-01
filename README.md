@@ -196,7 +196,8 @@ Modelos novos são cadastrados pelo painel (Alertas → Modelos Matemáticos), s
 - **Fórmula** livre, com as variáveis cadastradas no admin (**Variáveis**: `t`, `rh`, `rain` e as que forem criadas,
   cada uma ligada às métricas dos tipos de sensor), as constantes do modelo e funções como `where`, `exp`, `log` e
   `sqrt`. A fórmula é conferida ao salvar.
-- **Regra de acumulação**: soma até o limite, valor do relatório, ou soma ou média das últimas N horas.
+- **Regra de acumulação**: soma até o limite, valor do relatório, soma ou média das últimas N horas, ou **horas
+  favoráveis seguidas** (tempo pela hora dos relatórios, independente da frequência de envio da estação).
 - **Intervalo entre alertas** (padrão 6 horas).
 - **Requisitos**: um relatório fora dos requisitos zera o acumulado do modelo na estação.
 
@@ -211,6 +212,9 @@ Para avaliar um modelo com os relatórios já gravados, sem gravar nem enviar na
 docker compose exec labfito python manage.py simular_modelo <id do modelo> [--estacao <station_id>] \
   [--inicio AAAA-MM-DD] [--fim AAAA-MM-DD] [--csv arquivo.csv]
 ```
+
+Para testar modelos com dados de um arquivo CSV (por exemplo, do INMET), sem gravar nem enviar nada, use o painel:
+**Alertas → Simular dados**. O sistema identifica as colunas, e mostra os alertas e o acumulado de cada modelo escolhido.
 
 Os próximos passos para rodar e comparar vários modelos (e, no futuro, modelos de IA) estão em
 [Docs/sugestoes-e-melhorias.md](Docs/sugestoes-e-melhorias.md), e o registro do que já foi implementado, em

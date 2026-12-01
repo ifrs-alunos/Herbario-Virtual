@@ -35,6 +35,14 @@ class ConditionWindow(BaseModel):
     last_valid_report = models.DateTimeField("Último relatório válido", null=True)
     expected_alert_time = models.DateTimeField("Horário esperado do alerta", null=True)
     
+    # Hora (da estação) do último relatório processado, o valor da fórmula nele e
+    # a hora do último em que a fórmula foi favorável (> 0). Usados pela regra "Horas favoráveis seguidas"
+    # (MathModel._consecutive_hours_value). Não são zeradas junto com o acumulado:
+    # medem a continuidade dos dados, não a acumulação.
+    last_report_time = models.DateTimeField("Último relatório processado", null=True, blank=True)
+    last_favorable_report = models.DateTimeField("Último relatório favorável", null=True, blank=True)
+    last_value = models.FloatField("Valor da fórmula no último relatório", null=True, blank=True)
+
     current_accumulated_value = models.FloatField("Valor acumulado atual", default=0.0)
     is_accumulation_active = models.BooleanField("Acumulação ativa", default=False)
     

@@ -138,6 +138,19 @@
                     </div>
                 </div>
 
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            {{ form.max_report_gap_hours|as_crispy_field }}
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="form-group">
+                            {{ form.interruption_tolerance_hours|as_crispy_field }}
+                        </div>
+                    </div>
+                </div>
+
                 <!-- CAMPO DE MENSAGEM COM VARIÁVEIS (aqui mantém com {}) -->
                 <div class="form-group">
                     <label for="id_alert_message" class="form-label">Mensagem de Alerta *</label>

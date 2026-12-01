@@ -313,7 +313,8 @@ class MathModelAdmin(admin.ModelAdmin):
         }),
         ('Configurações de Alerta', {
             'fields': (
-                'accumulation_rule', 'window_hours', 'alert_threshold', 'alert_cooldown_hours', 'alert_message',
+                'accumulation_rule', 'window_hours', 'max_report_gap_hours', 'interruption_tolerance_hours',
+                'alert_threshold', 'alert_cooldown_hours', 'alert_message',
                 'evaluation_period', 'require_continuous_reports', 'min_positive_reports',
             )
         }),

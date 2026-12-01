@@ -116,6 +116,10 @@ urlpatterns = [
     # Alertas Manuais
     path('alerta-manual/', ManualAlertView.as_view(), name='manual_alert'),
 
+    # Simulação dos modelos com dados de um arquivo CSV
+    path('simular-dados/', views.SimulateDataView.as_view(), name='simulate_data'),
+    path('simular-dados/analisar/', views.simulate_data_analyze, name='simulate_data_analyze'),
+
     # Contribuições
     path('contribuicoes', views.ContributionTemplateView.as_view(), name="contributions"),
 

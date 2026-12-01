@@ -68,6 +68,7 @@ class MathModelForm(forms.ModelForm):
             'alert_threshold', 'alert_message', 'evaluation_period',
             'min_positive_reports', 'is_active', 'mode', 'requirements',
             'accumulation_rule', 'window_hours', 'alert_cooldown_hours',
+            'max_report_gap_hours', 'interruption_tolerance_hours',
         ]
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control'}),
@@ -81,12 +82,29 @@ class MathModelForm(forms.ModelForm):
             'accumulation_rule': forms.Select(attrs={'class': 'form-control'}),
             'window_hours': forms.NumberInput(attrs={'class': 'form-control', 'min': 1}),
             'alert_cooldown_hours': forms.NumberInput(attrs={'class': 'form-control', 'min': 1}),
+            'max_report_gap_hours': forms.NumberInput(attrs={'class': 'form-control', 'min': 0.1, 'step': 0.1}),
+            'interruption_tolerance_hours': forms.NumberInput(attrs={'class': 'form-control', 'min': 0, 'step': 0.25}),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Para o template mostrar as variáveis disponíveis na fórmula
         self.variables = list(Variable.objects.all())
+        # Só valem para a regra "Horas favoráveis seguidas": em branco, o padrão
+        for nome in self.OPCIONAIS_COM_PADRAO:
+            self.fields[nome].required = False
+
+    OPCIONAIS_COM_PADRAO = ('max_report_gap_hours', 'interruption_tolerance_hours')
+
+    def _clean_com_padrao(self, nome):
+        valor = self.cleaned_data.get(nome)
+        return MathModel._meta.get_field(nome).default if valor is None else valor
+
+    def clean_max_report_gap_hours(self):
+        return self._clean_com_padrao('max_report_gap_hours')
+
+    def clean_interruption_tolerance_hours(self):
+        return self._clean_com_padrao('interruption_tolerance_hours')
 
     def clean(self):
         """Valida a fórmula contra as variáveis cadastradas e as constantes.

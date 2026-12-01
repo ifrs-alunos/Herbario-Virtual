@@ -365,6 +365,40 @@ CSS novo fica dentro do `map.html`, então não é preciso `collectstatic`.
 - Na simulação antes e depois de outras entradas (`simular_modelo`), relatórios com NaN já gravado podem mudar de
   resultado: antes o NaN entrava no cálculo, agora o relatório é ignorado pelo modelo. É esperado.
 
+### Commit seguinte a `eeb6cfd`: modelo da ferrugem de 6 h e simulação com CSV pelo painel
+
+Ver [historico-de-implementacoes.md](historico-de-implementacoes.md).
+
+**O que muda para quem usa**
+
+- Dois modelos novos, **em modo de teste** (não enviam nada): "Ferrugem asiática - 6 h favoráveis (estrito)" e
+  "(com tolerância)". Passam a registrar no histórico de alertas, com origem "Teste (não enviado)", os alertas que
+  teriam disparado.
+- Regra de acumulação nova, **Horas favoráveis seguidas**, e dois campos novos no modelo (maior intervalo sem dados,
+  interrupção tolerada). Os modelos existentes não mudam.
+- Aba nova **Alertas → Simular dados** no painel (quem vê os modelos matemáticos).
+
+**Migrações**
+
+| Migração | O que faz |
+|---|---|
+| `alerts/0009_horas_favoraveis_seguidas` | Campos novos no modelo matemático (com padrão) e na janela de condições (vazios). Não altera dados |
+| `alerts/0010_modelos_ferrugem_6h` | Cadastra os dois modelos, em teste, ligados à doença cujo nome tem "ferrugem" (e "asi") e às estações dos modelos ativos dela. Não toca em modelo existente; se já houver um com o mesmo nome, pula |
+
+**Passos específicos:** nenhum além do procedimento padrão. Nenhum arquivo estático novo (CSS e JS dentro do template;
+o Plotly vem do mesmo CDN do mapa).
+
+**Conferências**
+
+- Painel → Modelos Matemáticos: os dois modelos aparecem em **Teste**, com a doença e as estações certas. Se a doença
+  ficou vazia (nome diferente em produção), escolha-a no painel. Revise as estações: as de coordenadas 0,0 ou de teste
+  ligadas ao modelo da ferrugem (ver [migracao-nova-vm.md](migracao-nova-vm.md)) também foram ligadas a eles; em teste
+  isso não envia nada, mas polui a comparação.
+- Painel → Alertas → Simular dados: enviar um CSV pequeno (por exemplo, alguns dias do INMET de Vacaria) e conferir as
+  colunas sugeridas e o resultado.
+- Depois de alguns dias, o Histórico de Alertas deve ter alertas de origem "Teste (não enviado)" dos modelos novos
+  quando houver noites úmidas e amenas.
+
 ## Histórico de implantações
 
 Entradas movidas de [Atualizações pendentes](#atualizações-pendentes) depois de implantadas, da mais recente para a

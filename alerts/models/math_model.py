@@ -33,8 +33,21 @@ class MathModel(BaseModel):
         INSTANT = 'instant', 'Valor do relatório'
         WINDOW_SUM = 'window_sum', 'Soma das últimas N horas'
         WINDOW_MEAN = 'window_mean', 'Média das últimas N horas'
+        # Horas, pelo relógio dos relatórios, em que a fórmula ficou favorável sem
+        # interrupção. Não depende da frequência de envio da estação. Ver
+        # _consecutive_hours_value.
+        CONSECUTIVE_HOURS = 'consecutive_hours', 'Horas favoráveis seguidas'
 
     WINDOW_RULES = (AccumulationRule.WINDOW_SUM, AccumulationRule.WINDOW_MEAN)
+
+    # Relógio do processamento: None é a hora atual (timezone.now). A simulação
+    # pelo painel (alerts/simulacao_csv.py) põe aqui uma função que devolve a hora
+    # da leitura simulada. Vale só para esta instância: ao contrário do
+    # freezegun, não muda a hora das outras requisições do servidor.
+    _clock = None
+    # Constantes e variáveis da fórmula carregadas uma vez (preload_formula).
+    # Só a simulação usa: no processamento normal cada relatório lê do banco.
+    _formula_cache = None
 
     name = models.CharField("Nome do modelo matemático", max_length=100, blank=False)
     accumulation_rule = models.CharField(
@@ -44,7 +57,9 @@ class MathModel(BaseModel):
         default=AccumulationRule.SUM,
         help_text="Soma até o limite: cada relatório soma seu valor, até atingir o limite. "
                   "Valor do relatório: compara o valor de cada relatório sozinho com o limite. "
-                  "Soma/Média das últimas N horas: compara a soma ou a média dos valores da janela.",
+                  "Soma/Média das últimas N horas: compara a soma ou a média dos valores da janela. "
+                  "Horas favoráveis seguidas: soma as horas em que a fórmula ficou acima de zero, "
+                  "ponderadas pelo valor dela (0 a 1), e compara com o limite, em horas.",
     )
     window_hours = models.PositiveIntegerField(
         "Janela (horas)",
@@ -59,6 +74,20 @@ class MathModel(BaseModel):
         validators=[MinValueValidator(1), MaxValueValidator(24 * 30)],
         help_text="Depois de um alerta, o modelo não alerta de novo na mesma estação dentro deste intervalo, "
                   "e quem recebeu não recebe outro alerta da mesma doença.",
+    )
+    max_report_gap_hours = models.FloatField(
+        "Maior intervalo sem dados (horas)",
+        default=2.0,
+        validators=[MinValueValidator(0.1), MaxValueValidator(48)],
+        help_text="Regra \"Horas favoráveis seguidas\": se dois relatórios seguidos ficam mais longe que isto, "
+                  "não dá para afirmar que as condições continuaram, e a contagem recomeça.",
+    )
+    interruption_tolerance_hours = models.FloatField(
+        "Interrupção tolerada (horas)",
+        default=0.0,
+        validators=[MinValueValidator(0), MaxValueValidator(24)],
+        help_text="Regra \"Horas favoráveis seguidas\": relatórios desfavoráveis por até este tempo pausam a "
+                  "contagem em vez de zerá-la (oscilação do sensor, rajada de vento). 0 zera no primeiro.",
     )
     mode = models.CharField(
         "Modo",
@@ -107,7 +136,27 @@ class MathModel(BaseModel):
     def alert_cooldown(self):
         return timedelta(hours=self.alert_cooldown_hours or DEFAULT_ALERT_COOLDOWN_HOURS)
 
+    def now(self):
+        """Hora do processamento: a atual, ou a da leitura simulada (ver _clock)"""
+        return self._clock() if self._clock is not None else timezone.now()
+
+    def preload_formula(self):
+        """Guarda as constantes e as variáveis da fórmula para não ler o banco a cada relatório.
+
+        Usado pela simulação, que processa milhares de leituras com o modelo
+        parado. O processamento normal não chama: um modelo editado no painel
+        vale já no relatório seguinte.
+        """
+        self._formula_cache = None
+        self._formula_cache = {
+            'constants': self.get_constants_dict(),
+            'variables': self.formula_variables(),
+            'requirements': [r for r in self.requirements.all() if r.is_active],
+        }
+
     def get_constants_dict(self):
+        if self._formula_cache is not None:
+            return dict(self._formula_cache['constants'])
         constants = self.constant_set.all()
         return {constant.name: constant.value for constant in constants}
 
@@ -126,6 +175,8 @@ class MathModel(BaseModel):
         """{nome: valor padrão} das variáveis cadastradas que a fórmula usa"""
         from alerts.models.variable import Variable
 
+        if self._formula_cache is not None:
+            return dict(self._formula_cache['variables'])
         nomes = self.formula_names()
         return {nome: padrao for nome, _, padrao in Variable.catalog() if nome in nomes}
 
@@ -231,6 +282,9 @@ class MathModel(BaseModel):
         if regra == self.AccumulationRule.INSTANT:
             return current_value
 
+        if regra == self.AccumulationRule.CONSECUTIVE_HOURS:
+            return self._consecutive_hours_value(condition_window, report, current_value)
+
         if regra in self.WINDOW_RULES:
             fim = report.time
             if timezone.is_naive(fim):
@@ -250,6 +304,53 @@ class MathModel(BaseModel):
 
         anterior = condition_window.current_accumulated_value if condition_window.is_accumulation_active else 0.0
         return anterior + current_value
+
+    def _consecutive_hours_value(self, condition_window, report, current_value):
+        """Horas favoráveis seguidas até este relatório (regra CONSECUTIVE_HOURS).
+
+        O tempo vem da hora dos relatórios, não da quantidade deles: o mesmo clima
+        dá o mesmo número numa estação que envia a cada 10 minutos e numa que envia
+        de hora em hora. É a integral da favorabilidade (a fórmula, de 0 a 1) no
+        tempo, pela regra do trapézio: o intervalo entre dois relatórios
+        favoráveis seguidos (Δt) soma Δt × a média dos dois valores. Com a fórmula
+        só 0 ou 1, são as horas entre o primeiro e o último relatório favorável:
+        7 leituras horárias = 6 h. Um valor intermediário (na margem de tolerância
+        do modelo) conta só parte do tempo.
+
+        - Intervalo com uma ponta desfavorável (= 0): não soma.
+        - Relatório desfavorável: se o último favorável foi há até
+          `interruption_tolerance_hours`, a contagem fica parada; senão, zera.
+        - Δt maior que `max_report_gap_hours`, ou primeiro relatório: não dá para
+          afirmar que as condições continuaram; a contagem recomeça do zero.
+        - Relatório fora de ordem ou repetido (Δt <= 0, reenvio): não soma.
+        """
+        anterior = condition_window.last_report_time
+        acumulado = condition_window.current_accumulated_value if condition_window.is_accumulation_active else 0.0
+
+        if anterior is None:
+            return 0.0
+
+        delta = (report.time - anterior).total_seconds() / 3600
+        if delta <= 0:
+            return acumulado
+        if delta > (self.max_report_gap_hours or 0):
+            return 0.0
+
+        if current_value > 0:
+            valor_anterior = condition_window.last_value or 0.0
+            if valor_anterior <= 0:
+                return acumulado
+            media = (min(current_value, 1.0) + min(valor_anterior, 1.0)) / 2
+            # Arredondado: 36 × (10 min / 60) somados em ponto flutuante dariam
+            # 5,999..., e o limite de 6 h não seria atingido
+            return round(acumulado + media * delta, 6)
+
+        ultimo_favoravel = condition_window.last_favorable_report
+        tolerancia = self.interruption_tolerance_hours or 0
+        if acumulado > 0 and ultimo_favoravel is not None and tolerancia > 0:
+            if (report.time - ultimo_favoravel).total_seconds() / 3600 <= tolerancia:
+                return acumulado
+        return 0.0
 
     def process_accumulation(self, station, report):
         """Processa um relatório para este modelo e estação.
@@ -277,13 +378,19 @@ class MathModel(BaseModel):
             if not self._verificar_requisitos_do_modelo_para_janela(report):
                 print("❌ Não atende requisitos - zerando o acumulado")
                 self._reset_accumulation_for_station(station)
+                # O relatório foi visto: a regra das horas seguidas mede o próximo
+                # intervalo a partir dele
+                from django.db.models import Q
+                ConditionWindow.objects.filter(math_model=self, station=station).filter(
+                    Q(last_report_time__isnull=True) | Q(last_report_time__lt=report.time)
+                ).update(last_report_time=report.time, last_value=0.0)
                 return None
             
             from django.utils import timezone
             import pytz
             
             tz_brasil = pytz.timezone('America/Sao_Paulo')
-            current_time = timezone.now().astimezone(tz_brasil)
+            current_time = self.now().astimezone(tz_brasil)
             
             print(f"🕒 TIMESTAMP BRASÍLIA: {current_time}")
             print(f"📍 Timezone: {current_time.tzinfo}")
@@ -322,6 +429,14 @@ class MathModel(BaseModel):
             condition_window.current_accumulated_value = self._accumulated_value(
                 condition_window, station, report, current_value,
             )
+            # Hora (da estação) do último relatório processado e do último
+            # favorável, para a regra das horas seguidas. Um relatório fora de
+            # ordem não faz o relógio voltar.
+            if condition_window.last_report_time is None or report.time > condition_window.last_report_time:
+                condition_window.last_report_time = report.time
+                condition_window.last_value = current_value
+                if current_value > 0:
+                    condition_window.last_favorable_report = report.time
             condition_window.is_accumulation_active = True
             condition_window.last_valid_report = current_time
             condition_window.save()
@@ -372,7 +487,7 @@ class MathModel(BaseModel):
             self._trigger_alert_from_window(condition_window, report)
             return True
 
-        current_time = timezone.localtime(timezone.now())
+        current_time = timezone.localtime(self.now())
         
         if condition_window.expected_alert_time is not None:
             expected_local = timezone.localtime(condition_window.expected_alert_time)
@@ -396,6 +511,9 @@ class MathModel(BaseModel):
 
     def _verificar_requisitos_do_modelo_para_janela(self, report):
         """Verifica se o relatório atende aos requisitos do modelo"""
+        if self._formula_cache is not None:
+            return all(r.validate_for_report(report) for r in self._formula_cache['requirements'])
+
         if not self.requirements.exists():
             return True
         
@@ -552,7 +670,7 @@ class MathModel(BaseModel):
                 math_model=self,
                 station=station,
                 origin=self.alert_origin,
-                timestamp__gte=timezone.now() - self.alert_cooldown
+                timestamp__gte=self.now() - self.alert_cooldown
             ).exists()
 
             if alerta_recente:
@@ -596,8 +714,14 @@ class MathModel(BaseModel):
                 # e o alerta automático nunca chegava ao envio pelo Telegram
                 alert_value=accumulated_value,
                 calculated_value=accumulated_value,
-                alert_message=alert_message
+                alert_message=alert_message,
+                alert_time=self.now(),
             )
+            if self._clock is not None:
+                # timestamp é auto_now_add: na simulação, passa a ser a hora da
+                # leitura, para o intervalo entre alertas valer no tempo simulado
+                AlertHistory.objects.filter(pk=alerta.pk).update(timestamp=alerta.alert_time)
+                alerta.timestamp = alerta.alert_time
 
             if self.is_test:
                 alerta.details += " | Modelo em teste: não enviado"
